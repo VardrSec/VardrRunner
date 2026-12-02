@@ -9,7 +9,15 @@ os.environ.setdefault("VARDRRUNNER_ENABLE_NMAP", "1")
 
 import pytest
 
-from vardrrunner import api, config, identity, updates
+from vardrrunner import api, config, egress_context, identity, updates
+
+
+@pytest.fixture
+def installed_queue_guard(monkeypatch):
+    """Represent bootstrap admission in unit tests that mock all queue I/O."""
+    binding = egress_context.Binding(os.getpid(), None, "https://map.example.test")
+    monkeypatch.setattr(egress_context, "_binding", binding)
+    return binding
 
 
 @pytest.fixture(autouse=True)

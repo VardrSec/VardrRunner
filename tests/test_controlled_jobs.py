@@ -74,7 +74,7 @@ def execute(scenario):
     )
 
 
-def test_late_stop_preserves_finalizing_upload_and_artifact(scenario):
+def test_late_stop_preserves_finalizing_upload_and_artifact(installed_queue_guard, scenario):
     client, store, _, handler, output = scenario
 
     def upload(*_, **__):
@@ -95,7 +95,7 @@ def test_late_stop_preserves_finalizing_upload_and_artifact(scenario):
     assert [call.args[1]["outcome"] for call in calls] == ["cancelled"]
 
 
-def test_uncertain_stop_retains_observers_durable_pid(scenario):
+def test_uncertain_stop_retains_observers_durable_pid(installed_queue_guard, scenario):
     _, store, _, handler, output = scenario
 
     def fail(*_):
@@ -113,7 +113,7 @@ def test_uncertain_stop_retains_observers_durable_pid(scenario):
     handler.upload.assert_not_called()
 
 
-def test_missing_control_capability_never_falls_back(scenario):
+def test_missing_control_capability_never_falls_back(installed_queue_guard, scenario):
     client, _, _, handler, _ = scenario
     client.claim_controlled.side_effect = None
     client.claim_controlled.return_value = {"status": "running"}
@@ -122,7 +122,7 @@ def test_missing_control_capability_never_falls_back(scenario):
     client.claim_job.assert_not_called()
 
 
-def test_unacknowledged_stop_keeps_local_fence(scenario):
+def test_unacknowledged_stop_keeps_local_fence(installed_queue_guard, scenario):
     client, store, _, handler, _ = scenario
     handler.execute.side_effect = execution_control.ExecutionStopped("local_emergency_stop", True)
     client.execution_control.side_effect = OSError("unreachable")
@@ -159,7 +159,7 @@ def test_cross_job_finalization_refused():
     client.execution_control.assert_not_called()
 
 
-def test_timeout_is_failed_not_operator_cancelled(scenario):
+def test_timeout_is_failed_not_operator_cancelled(installed_queue_guard, scenario):
     _, store, _, handler, _ = scenario
     handler.execute.side_effect = execution_control.ExecutionStopped("tool_timeout", True)
     execute(scenario)
@@ -168,7 +168,7 @@ def test_timeout_is_failed_not_operator_cancelled(scenario):
     assert store.list()[0].failure_category == "tool_timeout"
 
 
-def test_unsupported_platform_refuses_before_claim(scenario, monkeypatch):
+def test_unsupported_platform_refuses_before_claim(installed_queue_guard, scenario, monkeypatch):
     client, _, _, handler, _ = scenario
     monkeypatch.setattr(execution_control, "available", lambda: False)
     execute(scenario)
@@ -196,7 +196,7 @@ def test_budgeted_claim_requires_explicit_reservation_receipt(scenario, reserved
             owned.claim_job("job-one")
 
 
-def test_budget_requires_controlled_before_connecting(monkeypatch):
+def test_budget_requires_controlled_before_connecting(installed_queue_guard, monkeypatch):
     import typer
 
     heartbeat = Mock()

@@ -257,7 +257,7 @@ def _execute(job, tmp_path, execute=None):
     return client, out.getvalue()
 
 
-def test_an_unapproved_job_fails_before_it_is_claimed(monkeypatch, tmp_path):
+def test_an_unapproved_job_fails_before_it_is_claimed(installed_queue_guard, monkeypatch, tmp_path):
     monkeypatch.setenv("OWNER_TOKEN", "secret")
     execute = MagicMock()
     client, _ = _execute(_gate_job(_case()), tmp_path, execute)
@@ -268,7 +268,7 @@ def test_an_unapproved_job_fails_before_it_is_claimed(monkeypatch, tmp_path):
 
 
 def test_an_approved_job_lists_its_references_and_runs_for_its_engagement(
-    tmp_path, approve_gate_case
+    installed_queue_guard, tmp_path, approve_gate_case
 ):
     case = _case()
     approve_gate_case(case, ENGAGEMENT)

@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
-from vardrrunner import resources
+from vardrrunner import handlers, resources, runner
 
 
 def test_default_limits(monkeypatch):
@@ -71,3 +71,60 @@ def test_artifact_limit(tmp_path):
         resources.enforce_artifact(artifact, 3)
     with pytest.raises(resources.ResourceLimitError, match="inspect"):
         resources.enforce_artifact(tmp_path / "missing", 3)
+
+
+@pytest.mark.parametrize(
+    "parse",
+    [
+        handlers._ffuf_records,
+        handlers._read_dalfox_findings,
+        handlers.VardrGateHandler().completion_error,
+        lambda path: list(runner.iter_jsonl_objects(path)),
+    ],
+)
+def test_oversized_tool_output_is_rejected_before_read_or_parse(tmp_path, parse):
+    report = tmp_path / "report"
+    report.write_bytes(b"{}\n{}\n")
+    with (
+        resources.report_limit(4),
+        report.open("rb") as stream,
+        patch.object(type(report), "open", return_value=stream),
+        patch.object(stream, "read", side_effect=AssertionError("read oversized report")),
+        patch.object(stream, "readline", side_effect=AssertionError("read oversized report")),
+        patch("json.loads", side_effect=AssertionError("parsed oversized report")),
+        pytest.raises(resources.ResourceLimitError, match="artifact exceeds"),
+    ):
+        parse(report)
+
+
+def test_jsonl_rejects_long_line_before_parsing(tmp_path, monkeypatch):
+    report = tmp_path / "report"
+    report.write_bytes(b" " * 16)
+    monkeypatch.setattr(resources, "MAX_REPORT_LINE_BYTES", 8)
+    with (
+        patch("json.loads", side_effect=AssertionError("parsed oversized line")),
+        pytest.raises(resources.ResourceLimitError, match="line exceeds"),
+    ):
+        list(runner.iter_jsonl_objects(report))
+
+
+def test_jsonl_bounds_include_blank_lines_and_accept_exact_limits(tmp_path, monkeypatch):
+    report = tmp_path / "report"
+    report.write_bytes(b"{}\r\n\n")
+    monkeypatch.setattr(resources, "MAX_REPORT_LINE_BYTES", 4)
+    monkeypatch.setattr(resources, "MAX_REPORT_LINES", 2)
+    with resources.report_limit(5):
+        assert list(runner.iter_jsonl_objects(report)) == [{}]
+    report.write_bytes(b"\n\n{}")
+    with pytest.raises(resources.ResourceLimitError, match="line count"):
+        list(runner.iter_jsonl_objects(report))
+
+
+def test_readers_reject_growth_after_size_check(tmp_path):
+    report = tmp_path / "report"
+    report.write_bytes(b"12345")
+    with resources.report_limit(4), patch("os.fstat", return_value=SimpleNamespace(st_size=4)):
+        with pytest.raises(resources.ResourceLimitError, match="size changed"):
+            resources.read_report(report)
+        with pytest.raises(resources.ResourceLimitError, match="artifact exceeds"):
+            list(resources.report_lines(report))

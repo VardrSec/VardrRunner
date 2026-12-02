@@ -7,9 +7,9 @@ to point a scanner?"
 **Warnings never block.** Loopback, link-local and cloud-metadata findings are
 advisory, exactly like the backend's scope findings — the operator is
 responsible for where they aim, and a runner that guesses wrong blocks
-legitimate work mid-engagement. The one thing that blocks is a **local deny
-rule** the operator configured themselves, and even that has an explicit,
-audited override.
+legitimate work mid-engagement. Operator deny rules filter the submitted list
+and have an audited override. Ordinary queued jobs also have an independent
+packet-level policy for protected destinations.
 
 The cloud-metadata case is why this module exists. VardrRunner is designed to run
 unattended on a VPS, and `169.254.169.254` answers from inside almost every cloud

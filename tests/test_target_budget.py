@@ -79,7 +79,9 @@ def test_receipt_mismatch_refuses_owned_execution(prepared, change):
         owned.claim_job("job")
 
 
-def test_target_guard_is_passed_through_owned_job_lifecycle(prepared, tmp_path, monkeypatch):
+def test_target_guard_is_passed_through_owned_job_lifecycle(
+    installed_queue_guard, prepared, tmp_path, monkeypatch
+):
     cfg, (binding, plan) = prepared
     client = Mock(spec=api.VardrMapClient)
     client.base = "https://map.example.test"
@@ -136,7 +138,7 @@ def test_target_guard_is_passed_through_owned_job_lifecycle(prepared, tmp_path, 
             assert refresh.kwargs == {}
 
 
-def test_target_budget_requires_control_before_contact(monkeypatch):
+def test_target_budget_requires_control_before_contact(installed_queue_guard, monkeypatch):
     import typer
 
     heartbeat = Mock()

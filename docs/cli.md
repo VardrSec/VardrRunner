@@ -1081,8 +1081,8 @@ instance-metadata** addresses produce an advisory warning:
   network and commonly serves instance credentials
 ```
 
-**Warnings never block** — the same contract the backend's scope findings follow. To make
-something actually block, configure a local deny rule:
+The classifier reports warnings. Configure a local deny rule to filter submitted targets
+before a tool starts.
 
 | Where | How |
 |---|---|
@@ -1090,10 +1090,11 @@ something actually block, configure a local deny rule:
 | Environment | `VARDRRUNNER_DENY_TARGETS=cloud_metadata,loopback` |
 
 A rule is a class name (`public`, `private`, `loopback`, `link_local`, `cloud_metadata`), a
-literal host, or a CIDR. **Nothing is denied by default.** Set
+literal host, or a CIDR. The default local rule list is empty. Set
 `VARDRRUNNER_ALLOW_DENIED_TARGETS=1` to override the rules; the override is recorded as a
 `deny_override` job event. It is an environment variable rather than a flag so it also
-applies to queued jobs executed through `jobs run`.
+applies to queued jobs executed through `jobs run`. The packet filter for ordinary
+queued jobs enforces protected destinations independently of this setting.
 
 ### Target cap
 A run aborts before executing anything if the resolved target count exceeds
@@ -1167,17 +1168,31 @@ per stage as the `run` commands.
 ---
 
 ## `jobs` — one-shot queue operations
+
 ```bash
 vardrrunner jobs list     # show pending/running jobs for your account
-vardrrunner jobs run      # claim and execute all currently pending jobs, then exit
 ```
+
+Use the Full installation launcher for ordinary queued jobs. It starts a
+dedicated Linux network namespace and installs packet rules before the queue is
+processed. The rules protect host, metadata and control-plane addresses even
+when a tool follows a redirect or resolves a name again. For additional
+operator-protected service ranges, a local grant names one job and exact
+destination addresses, protocols and ports. The host, metadata endpoints and
+installation control plane stay blocked to target tools. Runner keeps its
+own Map connection separate from tool traffic. Ordinary queue execution
+requires this enforcement backend. See the
+[Full installation guide](https://github.com/VardrSec/VardrSec/blob/main/docs/installation.md).
+
 `jobs run` auto-sends a heartbeat first, then for each pending job: claims it
 (`POST /jobs/{id}/claim`), resolves targets, executes, and reports lifecycle events.
 It does not leave a worker running or poll for future jobs.
 
 Before claim, the runner validates the job schema, target shape/count, and free-disk
-reserve. Before upload it enforces the artifact ceiling. Defaults are 500 targets, 100 MiB
-per artifact, 512 MiB free, and one worker. `VARDRRUNNER_MAX_CONCURRENT_JOBS` may enable up
+reserve. It enforces the artifact byte ceiling before parsing tool reports and before
+upload. Line-based readers accept up to 100,000 physical lines and 2 MiB per line,
+including its terminator. Defaults are 500 targets, 100 MiB per artifact, 512 MiB
+free, and one worker. `VARDRRUNNER_MAX_CONCURRENT_JOBS` may enable up
 to eight workers across engagements; jobs belonging to one engagement always remain
 sequential and each worker uses an isolated API client.
 

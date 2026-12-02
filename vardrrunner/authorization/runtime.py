@@ -86,19 +86,20 @@ def execute_gate(
     require(timeout > 0, "execution_deadline")
     cfg = configs.VardrGateConfig.from_dict({"test_case": case, "execution": plan["execution"]})
     cfg = replace(cfg, engagement_id=current.engagement_id)
-    output = handlers.VardrGateHandler().execute(
-        [case["request"]["url"]],
-        run_dir,
-        cfg,
-        request_guard=plan,
-        total_timeout=timeout,
-        execution_deadline=deadline.timestamp(),
-        tool_provenance={
-            "sha256": actual_digest,
-            "version": "unknown",
-            "hash_basis": "verified_runtime_binary",
-        },
-    )
+    with resources.report_limit(permission["max_artifact_bytes"]):
+        output = handlers.VardrGateHandler().execute(
+            [case["request"]["url"]],
+            run_dir,
+            cfg,
+            request_guard=plan,
+            total_timeout=timeout,
+            execution_deadline=deadline.timestamp(),
+            tool_provenance={
+                "sha256": actual_digest,
+                "version": "unknown",
+                "hash_basis": "verified_runtime_binary",
+            },
+        )
     if before_finish is not None:
         require(output is not None, "missing_artifact")
         assert output is not None

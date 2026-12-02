@@ -21,9 +21,11 @@ from typing import Any
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPSConnection
+from urllib3.connectionpool import HTTPSConnectionPool
 from urllib3.util.retry import Retry
 
-from vardrrunner import __version__, errors
+from vardrrunner import __version__, config, egress_context, errors
 
 # Statuses worth retrying: rate-limit + transient server/proxy errors.
 _RETRY_STATUSES = (429, 500, 502, 503, 504)
@@ -40,6 +42,46 @@ class _ManagedHeaderAuth(requests.auth.AuthBase):
     def __call__(self, request):
         # Prevent requests' implicit netrc lookup from replacing the configured key.
         return request
+
+
+class _MapConnection(HTTPSConnection):
+    def _new_conn(self):
+        host = self.host if ":" not in self.host else f"[{self.host}]"
+        if config.url_origin(f"https://{host}:{self.port}") != egress_context.require().origin:
+            raise requests.exceptions.InvalidURL("unexpected Map connection origin")
+        with egress_context.management_socket():
+            return super()._new_conn()
+
+
+class _MapPool(HTTPSConnectionPool):
+    ConnectionCls = _MapConnection
+
+
+class _GuardedMapAdapter(HTTPAdapter):
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        # urllib3 shares the default scheme mapping between managers.
+        self.poolmanager.pool_classes_by_scheme = {
+            **self.poolmanager.pool_classes_by_scheme,
+            "https": _MapPool,
+        }
+
+    def send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):
+        if (
+            config.url_origin(request.url) != egress_context.require().origin
+            or not verify
+            or "Host" in request.headers
+        ):
+            raise requests.exceptions.InvalidURL("guard refused the Map connection")
+        # Management sockets must connect directly to the installed endpoint.
+        # Session retains the CA bundle resolved by requests from the environment.
+        return super().send(request, stream, timeout, verify, cert, proxies={})
+
+
+def _map_adapter(retries):
+    if egress_context.current() is None:
+        return HTTPAdapter(max_retries=retries)
+    return _GuardedMapAdapter(max_retries=retries)
 
 
 class ReleaseMetadataError(RuntimeError):
@@ -121,7 +163,7 @@ class VardrMapClient:
             status_forcelist=_RETRY_STATUSES,
             raise_on_status=False,
         )
-        adapter = HTTPAdapter(max_retries=retry)
+        adapter = _map_adapter(retry)
         self.session.mount("https://", adapter)
         self.session.mount("http://", adapter)
 
@@ -196,7 +238,7 @@ class VardrMapClient:
                         "Accept-Encoding": "identity",
                     }
                 )
-                session.mount("https://", HTTPAdapter(max_retries=0))
+                session.mount("https://", _map_adapter(0))
                 with session.post(
                     self._url(path), data=body, timeout=timeout, stream=True, allow_redirects=False
                 ) as response:
@@ -327,8 +369,8 @@ class VardrMapClient:
     # Scan jobs (job queue for UI-initiated scans)
     # ------------------------------------------------------------------
 
-    def pending_jobs(self) -> list[dict]:
-        """Return all pending jobs owned by the authenticated user."""
+    def pending_jobs(self, *, job_id: str | None = None) -> list[dict]:
+        """Return owned pending jobs, optionally restricted to one installed grant."""
         jobs = self.get("/jobs/pending").get("jobs", [])
         # The backend retains program_id on the wire for existing clients.
         # Keep both fields so envelope validation can reject conflicting IDs.
@@ -337,6 +379,7 @@ class VardrMapClient:
             if not job.get("engagement_id") and job.get("program_id")
             else dict(job)
             for job in jobs
+            if job_id is None or (isinstance(job, dict) and job.get("id") == job_id)
         ]
 
     def _classified(self, response: requests.Response) -> dict:

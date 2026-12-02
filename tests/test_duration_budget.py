@@ -85,7 +85,9 @@ def test_invalid_local_allocation_never_contacts_map(seconds):
 
 @pytest.mark.parametrize("entry", ["pending", "single"])
 @pytest.mark.parametrize("seconds, controlled", [(3, False), (True, False), (0, True)])
-def test_library_entry_cannot_drop_explicit_duration(entry, seconds, controlled):
+def test_library_entry_cannot_drop_explicit_duration(
+    installed_queue_guard, entry, seconds, controlled
+):
     from rich.console import Console
 
     from vardrrunner import configs

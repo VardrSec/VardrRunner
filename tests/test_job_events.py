@@ -71,7 +71,7 @@ def _make_job(tool_type="httpx", target_src="scope"):
     }
 
 
-def test_run_jobs_httpx_emits_lifecycle_events(tmp_path):
+def test_run_jobs_httpx_emits_lifecycle_events(installed_queue_guard, tmp_path):
     from vardrrunner.commands import jobs as jobs_mod
 
     mock_client = MagicMock()
@@ -104,7 +104,7 @@ def test_run_jobs_httpx_emits_lifecycle_events(tmp_path):
     assert "done" in event_kinds
 
 
-def test_run_jobs_tool_missing_emits_failed_event():
+def test_run_jobs_tool_missing_emits_failed_event(installed_queue_guard):
     from vardrrunner.commands import jobs as jobs_mod
 
     mock_client = MagicMock()
@@ -122,7 +122,7 @@ def test_run_jobs_tool_missing_emits_failed_event():
     assert "failed" in kinds
 
 
-def test_run_jobs_subfinder_emits_lifecycle_events(tmp_path):
+def test_run_jobs_subfinder_emits_lifecycle_events(installed_queue_guard, tmp_path):
     from vardrrunner.commands import jobs as jobs_mod
 
     sf_output = tmp_path / "subfinder.txt"

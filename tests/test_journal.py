@@ -164,7 +164,7 @@ def test_invalid_json_in_record_is_rejected(tmp_path):
         store.get(record.run_id)
 
 
-def test_job_lifecycle_writes_done_record_and_manifest(tmp_path):
+def test_job_lifecycle_writes_done_record_and_manifest(installed_queue_guard, tmp_path):
     store = Journal(tmp_path / "journal.sqlite3")
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -199,7 +199,7 @@ def test_job_lifecycle_writes_done_record_and_manifest(tmp_path):
     assert (run_dir / "manifest.json").exists()
 
 
-def test_unavailable_journal_prevents_claim(tmp_path):
+def test_unavailable_journal_prevents_claim(installed_queue_guard, tmp_path):
     job = {
         "id": "job-no-journal",
         "engagement_id": "eng-1",

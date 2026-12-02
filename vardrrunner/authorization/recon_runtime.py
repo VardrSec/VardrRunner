@@ -71,12 +71,12 @@ def qualified_tools() -> tuple[dict[str, Path], dict[str, str]]:
 
 def _json_lines(path: Path, maximum: int, rows: int) -> list[dict]:
     require(path.is_file() and not path.is_symlink(), "missing_recon_output")
-    resources.enforce_artifact(path, maximum)
     result: list[dict] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in resources.report_lines(path, maximum):
         if line.strip():
-            value = json.loads(line)
-            require(isinstance(value, dict) and len(result) < rows, "invalid_recon_output")
+            require(len(result) < rows, "invalid_recon_output")
+            value = json.loads(line.decode("utf-8"))
+            require(isinstance(value, dict), "invalid_recon_output")
             result.append(value)
     return result
 

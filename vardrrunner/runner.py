@@ -24,7 +24,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TypedDict
 
-from vardrrunner import config, configs, execution_control, launch_guard, toolchain
+from vardrrunner import config, configs, execution_control, launch_guard, resources, toolchain
 
 # Allowlist maps subcommand names to their executable names.
 # Add new tools here only — never allow arbitrary executables.
@@ -804,8 +804,7 @@ def parse_nmap_xml(xml_path: Path) -> list[dict]:
     """Parse nmap XML output into a list of service dicts for the services API."""
     services: list[dict] = []
     try:
-        tree = ET.parse(xml_path)  # nosec B314
-        root = tree.getroot()
+        root = ET.fromstring(resources.read_report(xml_path))  # nosec B314
     except ET.ParseError:
         return services
 
@@ -1122,36 +1121,40 @@ def run_vardrgate(
                 logging.error("Could not remove sensitive VardrGate job data after a failed run")
 
 
+def iter_jsonl_objects(path: Path) -> Iterator[dict]:
+    """Stream JSON objects, skipping blank, malformed, and non-object lines."""
+    for line in resources.report_lines(path):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            yield obj
+
+
 def parse_naabu_json(json_path: Path) -> list[dict]:
     """Parse naabu JSON-lines output into service dicts for the services API."""
     services: list[dict] = []
     try:
-        text = json_path.read_text()
+        for obj in iter_jsonl_objects(json_path):
+            host = obj.get("host") or obj.get("ip")
+            port = obj.get("port")
+            if not host or not port:
+                continue
+            services.append(
+                {
+                    "host": host,
+                    "port": int(port),
+                    "protocol": obj.get("protocol", "tcp"),
+                    "service_name": "",
+                    "product": "",
+                    "version": "",
+                    "state": "open",
+                    "source": "naabu",
+                }
+            )
     except OSError:
-        return services
-
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        host = obj.get("host") or obj.get("ip")
-        port = obj.get("port")
-        if not host or not port:
-            continue
-        services.append(
-            {
-                "host": host,
-                "port": int(port),
-                "protocol": obj.get("protocol", "tcp"),
-                "service_name": "",
-                "product": "",
-                "version": "",
-                "state": "open",
-                "source": "naabu",
-            }
-        )
+        return []
     return services

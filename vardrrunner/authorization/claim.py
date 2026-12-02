@@ -283,18 +283,17 @@ class ManagedRun:
                 run_dir=str(directory),
                 last_event="managed_local_execution",
             )
-            with runner.observe_process(observed):
+            maximum = min(self._artifact_limit, self.gate.permission["max_artifact_bytes"])
+            with runner.observe_process(observed), resources.report_limit(maximum):
                 output = self.gate.execute(directory, consume=self._acknowledge)
-            resources.enforce_artifact(
-                output, min(self._artifact_limit, self.gate.permission["max_artifact_bytes"])
-            )
+                data = resources.read_report(output)
             record = journal.transition(
                 self.run_id,
                 Phase.ARTIFACT_READY,
                 pid=None,
                 artifact_path=str(output),
-                artifact_sha256=digest(output.read_bytes()),
-                artifact_size=output.stat().st_size,
+                artifact_sha256=digest(data),
+                artifact_size=len(data),
                 status="local_artifact_held",
                 last_event="managed_artifact_not_uploaded",
             )

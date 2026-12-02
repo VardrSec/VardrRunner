@@ -56,6 +56,17 @@ def test_preclaim_run_is_closed_locally_without_backend_mutation(tmp_path):
     client.complete_job.assert_not_called()
 
 
+def test_job_bound_reconciliation_leaves_other_jobs_pending(tmp_path):
+    store = Journal(tmp_path / "journal.sqlite3")
+    chosen = _run_at(store, Phase.VALIDATING)
+    other = _run_at(store, Phase.CLAIMED)
+    client = MagicMock()
+    result = reconcile(store, client, "https://api.example.com", job_id=chosen.job_id)
+    assert result.examined == result.failed == 1
+    assert store.get(other.run_id).phase == Phase.CLAIMED
+    client.complete_job.assert_not_called()
+
+
 def test_dead_claimed_run_is_failed_on_backend(tmp_path):
     store = Journal(tmp_path / "journal.sqlite3")
     record = _run_at(store, Phase.CLAIMED)

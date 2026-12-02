@@ -179,7 +179,7 @@ def test_client_create_services():
 # ---------------------------------------------------------------------------
 
 
-def test_run_nmap_job_dispatches_and_uploads(tmp_path):
+def test_run_nmap_job_dispatches_and_uploads(installed_queue_guard, tmp_path):
     xml_path = tmp_path / "nmap.xml"
     xml_path.write_text(_NMAP_XML)
 
@@ -225,7 +225,7 @@ def test_run_nmap_job_dispatches_and_uploads(tmp_path):
     client.complete_job.assert_called_once_with("job-nmap-1", "done")
 
 
-def test_run_nmap_job_no_open_ports_marks_done(tmp_path):
+def test_run_nmap_job_no_open_ports_marks_done(installed_queue_guard, tmp_path):
     """If parse_nmap_xml returns empty, job completes as done without calling create_services."""
     job = {
         "id": "job-nmap-2",
@@ -290,7 +290,7 @@ def test_strip_url_to_host_whitespace():
 # ---------------------------------------------------------------------------
 
 
-def test_run_nmap_job_strips_url_targets(tmp_path):
+def test_run_nmap_job_strips_url_targets(installed_queue_guard, tmp_path):
     """Verify that URL targets (https://...) are normalized to hostnames before nmap."""
     (tmp_path / "nmap.xml").write_text(_NMAP_XML)
     job = {

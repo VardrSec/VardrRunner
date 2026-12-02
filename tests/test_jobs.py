@@ -193,7 +193,7 @@ def test_list_jobs_shows_table(capsys):
 # ---------------------------------------------------------------------------
 
 
-def test_run_jobs_executes_httpx_job(tmp_path):
+def test_run_jobs_executes_httpx_job(installed_queue_guard, tmp_path):
     output_file = tmp_path / "httpx.jsonl"
     output_file.write_text('{"url":"https://example.com"}\n')
 
@@ -223,7 +223,7 @@ def test_run_jobs_executes_httpx_job(tmp_path):
     client.complete_job.assert_called_once_with("job-001", "done")
 
 
-def test_run_jobs_marks_failed_on_tool_timeout(tmp_path):
+def test_run_jobs_marks_failed_on_tool_timeout(installed_queue_guard, tmp_path):
     """A hung tool must mark the job failed, not freeze the runner."""
     from vardrrunner.runner import ToolTimeout
 
@@ -254,7 +254,7 @@ def test_run_jobs_marks_failed_on_tool_timeout(tmp_path):
     assert client.complete_job.call_args[0][:2] == ("job-timeout", "failed")
 
 
-def test_run_jobs_malformed_job_marks_failed():
+def test_run_jobs_malformed_job_marks_failed(installed_queue_guard):
     """A job missing a required envelope field fails cleanly instead of crashing the loop."""
     job = {"id": "job-x", "engagement_id": "p", "target_source": "scope"}  # no tool_type
     client = MagicMock()
@@ -272,7 +272,7 @@ def test_run_jobs_malformed_job_marks_failed():
     assert "malformed" in kwargs["error"]
 
 
-def test_run_jobs_no_jobs_exits():
+def test_run_jobs_no_jobs_exits(installed_queue_guard):
     client = MagicMock()
     client.pending_jobs.return_value = []
 
@@ -284,7 +284,7 @@ def test_run_jobs_no_jobs_exits():
         jobs_cmd.run_jobs(yes=True)
 
 
-def test_run_jobs_executes_subfinder_job(tmp_path):
+def test_run_jobs_executes_subfinder_job(installed_queue_guard, tmp_path):
     """Subfinder job: extracts wildcard domains, runs subfinder, uploads as httpx."""
     sf_output = tmp_path / "subfinder.txt"
     sf_output.write_text("sub1.example.com\nsub2.example.com\n")
@@ -320,7 +320,7 @@ def test_run_jobs_executes_subfinder_job(tmp_path):
     client.complete_job.assert_called_once_with("job-003", "done")
 
 
-def test_run_jobs_subfinder_no_wildcards_marks_done():
+def test_run_jobs_subfinder_no_wildcards_marks_done(installed_queue_guard):
     """Subfinder job with no wildcard scope entries is marked done without execution."""
     job = {
         "id": "job-004",
@@ -348,7 +348,7 @@ def test_run_jobs_subfinder_no_wildcards_marks_done():
     client.complete_job.assert_called_once_with("job-004", "done")
 
 
-def test_run_jobs_missing_tool_marks_failed():
+def test_run_jobs_missing_tool_marks_failed(installed_queue_guard):
     job = {
         "id": "job-002",
         "engagement_id": "prog-1",
@@ -372,7 +372,7 @@ def test_run_jobs_missing_tool_marks_failed():
     )
 
 
-def test_run_jobs_malformed_job_no_id_prints_message():
+def test_run_jobs_malformed_job_no_id_prints_message(installed_queue_guard):
     """Malformed job without an id field is printed, not marked via API."""
     job = {"engagement_id": "p", "target_source": "scope"}  # no id and no tool_type
     client = MagicMock()
@@ -387,7 +387,7 @@ def test_run_jobs_malformed_job_no_id_prints_message():
     client.complete_job.assert_not_called()
 
 
-def test_run_jobs_unknown_tool_type_marks_failed():
+def test_run_jobs_unknown_tool_type_marks_failed(installed_queue_guard):
     """A job with an unknown tool_type must be marked failed."""
     job = {
         "id": "job-unknown",
@@ -409,7 +409,7 @@ def test_run_jobs_unknown_tool_type_marks_failed():
     assert "masscan" in client.complete_job.call_args[1].get("error", "")
 
 
-def test_run_jobs_invalid_config_marks_failed():
+def test_run_jobs_invalid_config_marks_failed(installed_queue_guard):
     """Invalid tool config must be caught and the job marked failed before claiming."""
     job = {
         "id": "job-badcfg",
@@ -432,7 +432,7 @@ def test_run_jobs_invalid_config_marks_failed():
     assert client.complete_job.call_args[0][1] == "failed"
 
 
-def test_run_jobs_target_resolution_failure_marks_failed():
+def test_run_jobs_target_resolution_failure_marks_failed(installed_queue_guard):
     """If resolve_targets raises, the job must be marked failed."""
     job = {
         "id": "job-resolv",
@@ -456,7 +456,7 @@ def test_run_jobs_target_resolution_failure_marks_failed():
     assert client.complete_job.call_args[0][1] == "failed"
 
 
-def test_run_jobs_claim_failure_does_not_mark_failed(tmp_path):
+def test_run_jobs_claim_failure_does_not_mark_failed(installed_queue_guard, tmp_path):
     """If claim fails (409 race), the job is abandoned silently — not marked failed."""
     job = {
         "id": "job-race",
@@ -481,7 +481,7 @@ def test_run_jobs_claim_failure_does_not_mark_failed(tmp_path):
     client.complete_job.assert_not_called()
 
 
-def test_run_jobs_no_output_marks_done(tmp_path):
+def test_run_jobs_no_output_marks_done(installed_queue_guard, tmp_path):
     """A job whose tool produces no output file must be marked done (not failed)."""
     job = {
         "id": "job-noout",
@@ -507,7 +507,7 @@ def test_run_jobs_no_output_marks_done(tmp_path):
     assert client.complete_job.call_args[0][1] == "done"
 
 
-def test_run_jobs_generic_exception_marks_failed(tmp_path):
+def test_run_jobs_generic_exception_marks_failed(installed_queue_guard, tmp_path):
     """An unexpected exception during execution must mark the job failed."""
     output_file = tmp_path / "httpx.jsonl"
     output_file.write_text('{"url":"https://example.com"}\n')

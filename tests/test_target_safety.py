@@ -307,18 +307,18 @@ class TestJobPathIntegration:
         events = [(call.args[1], call.args[2]) for call in client.post_event.call_args_list]
         return con.export_text(), events, client, run_httpx
 
-    def test_metadata_target_warns_but_still_runs(self, tmp_path):
+    def test_metadata_target_warns_but_still_runs(self, installed_queue_guard, tmp_path):
         """A warning is not a veto — the tool must still execute."""
         out, events, client, handler = self._run(tmp_path, ["http://169.254.169.254/"])
         assert "target_warning" in events
         handler.execute.assert_called_once()
         client.complete_job.assert_called_with("job-1", "done")
 
-    def test_stats_are_emitted_for_the_audit_trail(self, tmp_path):
+    def test_stats_are_emitted_for_the_audit_trail(self, installed_queue_guard, tmp_path):
         _, events, _, _ = self._run(tmp_path, ["https://a.example.com"])
         assert "target_stats" in events
 
-    def test_configured_deny_rule_blocks_the_job(self, tmp_path):
+    def test_configured_deny_rule_blocks_the_job(self, installed_queue_guard, tmp_path):
         out, events, client, handler = self._run(
             tmp_path, ["http://169.254.169.254/"], {ts.ENV_DENY: "cloud_metadata"}
         )
@@ -326,7 +326,7 @@ class TestJobPathIntegration:
         handler.execute.assert_not_called()
         assert client.complete_job.call_args[0][1] == "failed"
 
-    def test_partial_deny_continues_with_the_survivors(self, tmp_path):
+    def test_partial_deny_continues_with_the_survivors(self, installed_queue_guard, tmp_path):
         out, events, _, handler = self._run(
             tmp_path,
             ["http://169.254.169.254/", "https://a.example.com"],
@@ -335,7 +335,7 @@ class TestJobPathIntegration:
         handler.execute.assert_called_once()
         assert handler.execute.call_args[0][0] == ["https://a.example.com"]
 
-    def test_override_is_audited_as_an_event(self, tmp_path):
+    def test_override_is_audited_as_an_event(self, installed_queue_guard, tmp_path):
         """An override that leaves no trace is not auditable."""
         _, events, _, handler = self._run(
             tmp_path,
@@ -345,12 +345,14 @@ class TestJobPathIntegration:
         assert "deny_override" in events
         handler.execute.assert_called_once()
 
-    def test_no_rules_means_no_blocking_events(self, tmp_path):
+    def test_no_rules_means_no_blocking_events(self, installed_queue_guard, tmp_path):
         _, events, _, handler = self._run(tmp_path, ["https://a.example.com"])
         assert "target_blocked" not in events and "deny_override" not in events
         handler.execute.assert_called_once()
 
-    def test_real_resolver_screens_warning_once_and_escapes_markup(self, tmp_path):
+    def test_real_resolver_screens_warning_once_and_escapes_markup(
+        self, installed_queue_guard, tmp_path
+    ):
         target = "http://169.254.169.254/[red]hidden[/red]"
         output, events, _, run_httpx = self._run_real_scope(tmp_path, [target])
         assert output.count("cloud instance-metadata endpoint") == 1
@@ -358,7 +360,9 @@ class TestJobPathIntegration:
         assert [kind for kind, _ in events].count("target_warning") == 1
         run_httpx.assert_called_once()
 
-    def test_real_resolver_preserves_block_and_input_statistics(self, tmp_path):
+    def test_real_resolver_preserves_block_and_input_statistics(
+        self, installed_queue_guard, tmp_path
+    ):
         output, events, _, run_httpx = self._run_real_scope(
             tmp_path,
             ["http://169.254.169.254/", "https://a.example.com", "https://a.example.com", ""],
@@ -370,3 +374,23 @@ class TestJobPathIntegration:
         assert "1 blank line(s) skipped" in event_map["target_stats"]
         assert "blocked" in output
         assert run_httpx.call_args.args[0] == ["https://a.example.com"]
+
+    def test_local_infrastructure_rules_preserve_authorized_private_target(
+        self, installed_queue_guard, tmp_path
+    ):
+        targets = [
+            "https://gateway.fixture.invalid",
+            "https://control.fixture.invalid",
+            "https://instance-data",
+            "https://127.0.0.1",
+            "https://10.11.12.13",
+        ]
+        _, events, _, run_httpx = self._run_real_scope(
+            tmp_path,
+            targets,
+            {
+                ts.ENV_DENY: "gateway.fixture.invalid,control.fixture.invalid,cloud_metadata,loopback"
+            },
+        )
+        assert [kind for kind, _ in events].count("target_blocked") == 4
+        assert run_httpx.call_args.args[0] == ["https://10.11.12.13"]
