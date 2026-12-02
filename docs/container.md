@@ -57,8 +57,8 @@ disable certificate verification. Certificate trust enrollment and proxy routing
 are owned by the distribution's separate HTTPS setup.
 
 `--offline` skips release discovery, but still contacts the configured backend.
-Diagnostics never run scans. Invoke `jobs run` explicitly only after reviewing
-queued work. Container networking may not reach host-only or VPN targets; verify
+Diagnostics never run scans. Use the Full installation's guarded launcher
+to process reviewed queued work. Container networking may not reach host-only or VPN targets; verify
 the intended route before execution. Raw-packet tools are not supported by the
 capability-free baseline; do not solve missing capabilities with `--privileged`.
 

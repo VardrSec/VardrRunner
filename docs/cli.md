@@ -45,8 +45,8 @@ databases refuse to avoid separate WAL names. Legitimate SQLite writers remain a
 POSIX retains its observed-file guard. This does not make inspection filesystem
 non-mutating or close the POSIX/sidecar replacement gates.
 
-Opt-in controlled execution supports `vardrrunner jobs run --controlled [--yes]` with
-matching Map execution-control endpoints, and `vardrrunner jobs stop RUN_ID` to
+The Full launcher's `jobs run --controlled [--yes]` option requires
+matching Map execution-control endpoints. Use `vardrrunner jobs stop RUN_ID` to
 request local emergency stop of that journal run. A stop request is not confirmed
 termination. Ordinary invocation keeps existing behavior. See [support limits](limitations.md)
 for lease, ownership, platform and partial-evidence limits. No worker is enabled.
@@ -136,8 +136,8 @@ profile succeeds. It is safe to rerun; completed local state is reused.
 Setup never installs or starts a background service, including in production mode.
 Accepting every interactive prompt cannot enable startup. The former `--install-service`,
 `--start-service`, `--no-start-service`, and `--env-file` options were removed in 0.51.0
-and fail as unknown options. Run scans explicitly with `run`, `pipeline run`, or
-`jobs run`.
+and fail as unknown options. Use `run` or `pipeline run` for direct execution.
+Use the Full installation launcher for queued jobs.
 
 | Option | Purpose |
 |--------|---------|
@@ -306,7 +306,7 @@ is built for scripts: it **exits 0 only when the runner is healthy enough to wor
 non-zero on any actionable failure, and prints a remediation hint per problem.
 
 ```bash
-vardrrunner doctor && vardrrunner jobs run                 # execute pending jobs once
+vardrrunner doctor                                         # inspect this Runner
 vardrrunner doctor --json                                  # machine-readable report
 vardrrunner doctor --production                            # strict health profile
 vardrrunner doctor --platform --offline --json              # Map readiness, no release discovery
@@ -1173,7 +1173,8 @@ per stage as the `run` commands.
 vardrrunner jobs list     # show pending/running jobs for your account
 ```
 
-Use the Full installation launcher for ordinary queued jobs. It starts a
+From the Full installation directory, run `python3 vardrsec.py runner -- jobs run`
+for ordinary queued jobs. The launcher starts a
 dedicated Linux network namespace and installs packet rules before the queue is
 processed. The rules protect host, metadata and control-plane addresses even
 when a tool follows a redirect or resolves a name again. For additional
@@ -1274,11 +1275,11 @@ Conflicting `program_id` and `engagement_id` fail before execution.
 explicit timeouts are rejected.
 
 For an internal API engagement, set `VARDRRUNNER_ALLOW_PRIVATE_TARGETS=1` on
-the machine running the worker before starting `vardrrunner jobs run`. This opts
+in the Full launcher's environment before processing queued jobs. This opts
 that worker into Gate's private-target mode, including loopback, for all Gate
 jobs it executes. Unset it when finished. Only the exact value `1` enables it;
-backend job config cannot enable it. This changes Gate's network safeguard,
-not VardrMap's advisory scope policy or its enforced stop-work switch.
+backend job config cannot enable it. The queue's packet filter and VardrMap's
+stop-work switch still apply.
 
 ## API assessment guidance
 
@@ -1379,7 +1380,7 @@ Issue an explicit grant in a separate namespace; this command reads no secret:
 ```text
 vardrrunner credentials approve -e ENGAGEMENT --origin https://api.example.test --env GATE_OWNER --issuer https://map.example.test --expires-in 3600
 vardrrunner credentials approvals --issuer https://map.example.test
-vardrrunner jobs run --expiring-grants
+python3 vardrsec.py runner -- jobs run --expiring-grants
 vardrrunner credentials revoke -e ENGAGEMENT --origin https://api.example.test --env GATE_OWNER --issuer https://map.example.test
 ```
 

@@ -1,7 +1,7 @@
 """
 Send a heartbeat to VardrMap with local runner status: hostname, version, OS,
 and tool availability. Called explicitly via `vardrrunner heartbeat` and
-automatically at the start of `vardrrunner jobs run`.
+automatically when the Full installation's guarded queue launcher starts a run.
 """
 
 import logging

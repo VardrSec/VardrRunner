@@ -143,6 +143,4 @@ def initialize(
             _fail("health checks did not pass; follow the remediation above", exc)
 
     console.print("\n[bold green]VardrRunner setup complete.[/bold green]")
-    console.print(
-        "Run `vardrrunner jobs run` when you want to scan; nothing runs in the background."
-    )
+    console.print("Use the Full installation's guarded launcher to process pending jobs on demand.")
