@@ -171,7 +171,7 @@ class TestBoundaryApplication:
             jobs_cmd._emit(client, "job-1", "running", "text")
         assert KEY not in caplog.text
 
-    def test_unclassified_claim_failure_is_sanitized(self, tmp_path):
+    def test_unclassified_claim_failure_is_sanitized(self, installed_queue_guard, tmp_path):
         job = {
             "id": "job-1",
             "engagement_id": "eng-1",

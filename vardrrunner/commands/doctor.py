@@ -6,7 +6,7 @@ validates the machine ("is this machine ready to run scans?") and is built for
 scripts: it exits 0 only when the runner is healthy enough to work, exits
 non-zero on any actionable failure, and prints a remediation hint per problem.
 
-    vardrrunner doctor && vardrrunner jobs run
+    vardrrunner doctor --json
 
 Checks: installed version against the latest release, credential source, backend URL
 validity, config-file permissions, API auth, identity, journal, run-dir writability, free

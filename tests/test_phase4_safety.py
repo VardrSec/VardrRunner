@@ -95,7 +95,7 @@ def test_malformed_backend_target_sources_exit_cleanly(scope, recon, capsys):
     assert "Invalid target data" in capsys.readouterr().out
 
 
-def test_queue_target_limit_fails_before_claim(tmp_path):
+def test_queue_target_limit_fails_before_claim(installed_queue_guard, tmp_path):
     client = MagicMock()
     client.base = "https://api.example.com"
     client.pending_jobs.return_value = [
@@ -123,7 +123,10 @@ def test_queue_target_limit_fails_before_claim(tmp_path):
     assert "local limit" in client.complete_job.call_args.kwargs["error"]
 
 
-def test_queue_artifact_limit_fails_without_upload(tmp_path):
+@pytest.mark.parametrize("read_in_handler", [True, False])
+def test_queue_artifact_limit_fails_without_upload(
+    installed_queue_guard, tmp_path, read_in_handler
+):
     artifact = tmp_path / "out.jsonl"
     artifact.write_bytes(b"too large")
     client = MagicMock()
@@ -141,6 +144,14 @@ def test_queue_artifact_limit_fails_without_upload(tmp_path):
     handler = MagicMock(tool="httpx")
     handler.resolve_targets.return_value = ["a.example.com"]
     handler.execute.return_value = artifact
+    parsed = MagicMock()
+    if read_in_handler:
+
+        def execute(*args):
+            parsed(resources.read_report(artifact))
+            return artifact
+
+        handler.execute.side_effect = execute
     with (
         patch("vardrrunner.commands.jobs.runner.tool_available", return_value=True),
         patch("vardrrunner.commands.jobs._make_run_dir", return_value=tmp_path),
@@ -155,10 +166,11 @@ def test_queue_artifact_limit_fails_without_upload(tmp_path):
             ),
         )
     handler.upload.assert_not_called()
+    parsed.assert_not_called()
     assert "artifact exceeds" in client.complete_job.call_args.kwargs["error"]
 
 
-def test_concurrency_never_overlaps_same_engagement():
+def test_concurrency_never_overlaps_same_engagement(installed_queue_guard):
     pending = [
         {"id": "a1", "engagement_id": "eng-a"},
         {"id": "a2", "engagement_id": "eng-a"},
@@ -197,7 +209,7 @@ def test_concurrency_never_overlaps_same_engagement():
     assert len(made) == 2
 
 
-def test_concurrency_requires_isolated_clients():
+def test_concurrency_requires_isolated_clients(installed_queue_guard):
     client = MagicMock()
     client.pending_jobs.return_value = [
         {"id": "a", "engagement_id": "eng-a"},
@@ -211,7 +223,7 @@ def test_concurrency_requires_isolated_clients():
         )
 
 
-def test_jobs_run_stops_on_compatibility_block():
+def test_jobs_run_stops_on_compatibility_block(installed_queue_guard):
     report = compatibility.CompatibilityReport(
         compatibility.CompatibilityLevel.BLOCK, ("upgrade required",)
     )
@@ -224,7 +236,7 @@ def test_jobs_run_stops_on_compatibility_block():
     auth.assert_not_called()
 
 
-def test_jobs_run_rejects_invalid_resource_policy(tmp_path):
+def test_jobs_run_rejects_invalid_resource_policy(installed_queue_guard, tmp_path):
     with (
         patch("vardrrunner.commands.jobs.send_heartbeat", return_value=None),
         patch(

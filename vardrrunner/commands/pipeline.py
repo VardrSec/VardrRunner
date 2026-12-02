@@ -162,7 +162,19 @@ def _run_stage(
     # Local handoff takes priority over the backend recon store so prior pipeline
     # runs can't contaminate this one with stale data.
     if handoff_path is not None and stage.source == "recon" and handoff_path.exists():
-        raw = [t for t in handoff_path.read_text().splitlines() if t.strip()]
+        try:
+            raw = [
+                line.decode("utf-8").rstrip("\r\n")
+                for line in resources.report_lines(handoff_path)
+                if line.strip()
+            ]
+        except resources.ResourceLimitError as e:
+            return _StageResult(
+                status="aborted",
+                should_continue=continue_on_error,
+                summary=redaction.redact_exception(e),
+                elapsed=time.monotonic() - t0,
+            )
         targets = handler.normalize_handoff_targets(raw)
     else:
         try:
@@ -235,6 +247,8 @@ def _run_stage(
 
     try:
         resources.enforce_artifact(output, limits.max_artifact_bytes)
+        extracted = handler.extract_handoff_targets(output)
+        summary = handler.upload(client, engagement_id, output)
     except resources.ResourceLimitError as e:
         return _StageResult(
             status="aborted",
@@ -244,8 +258,6 @@ def _run_stage(
             elapsed=time.monotonic() - t0,
         )
 
-    try:
-        summary = handler.upload(client, engagement_id, output)
     except Exception as e:
         return _StageResult(
             status="failed",
@@ -255,7 +267,6 @@ def _run_stage(
             elapsed=time.monotonic() - t0,
         )
 
-    extracted = handler.extract_handoff_targets(output)
     next_handoff: Path | None = None
     if extracted:
         next_handoff = run_dir / "handoff.txt"

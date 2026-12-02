@@ -133,7 +133,7 @@ def _execute(run_callable):
     """Run a tool callable, exiting cleanly on timeout instead of dumping a traceback."""
     try:
         return run_callable()
-    except runner.ToolTimeout as e:
+    except (runner.ToolTimeout, resources.ResourceLimitError) as e:
         console.print(f"[red]{redaction.redact_rich_exception(e)}[/red]")
         raise typer.Exit(1) from e
 

@@ -39,9 +39,12 @@ vardrrunner init
 vardrrunner tools install --all
 vardrrunner doctor
 vardrrunner jobs list
-vardrrunner jobs run
 vardrrunner audit list
 ```
+
+Run ordinary queued jobs through the Full installation's guarded Runner launcher.
+It installs destination rules in the invocation's Linux network namespace before
+Runner can claim a job. See the [queue controls](docs/cli.md#jobs--one-shot-queue-operations).
 
 `init` configures connected access and diagnostics; it does not install a service.
 A bare `vardrrunner` in a terminal opens the interactive console. For a separately
@@ -108,7 +111,7 @@ instructions; a startup setting is not per-job consent.
 | `VARDRRUNNER_TOOL_TIMEOUT` | Per-tool timeout, default 1800 seconds |
 | `VARDRRUNNER_NAME` | Optional heartbeat/display name |
 | `VARDRRUNNER_MAX_TARGETS` | Queue target ceiling, default 500; 1–100000 |
-| `VARDRRUNNER_MAX_ARTIFACT_MB` | Upload ceiling, default 100 MiB; 1–10240 |
+| `VARDRRUNNER_MAX_ARTIFACT_MB` | Maximum report size before parsing or upload, default 100 MiB (1–10240) |
 | `VARDRRUNNER_MAX_CONCURRENT_JOBS` | Parallel engagement groups, default 1; 1–8 |
 | `VARDRRUNNER_MIN_FREE_DISK_MB` | Free-space reserve, default 512 MiB; 0 disables |
 | `VARDRRUNNER_DENY_TARGETS` | Explicit local target restrictions |

@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from vardrrunner import configs, handlers, runner, toolchain
+from vardrrunner import configs, handlers, resources, runner, toolchain
 
 # Captured before the autouse fixture below replaces it, so the probe's own tests can use it.
 _REAL_PROBE = runner.probe_reachable
@@ -321,6 +321,22 @@ def test_execute_runs_once_per_target_and_merges_results(monkeypatch, tmp_path):
     # ffuf's own key spelling survives, so VardrMap's parse_ffuf needs no change.
     assert records[0]["content-type"] == "text/html"
     assert records[0]["status"] == 200
+
+
+def test_merged_results_share_one_artifact_budget(monkeypatch, tmp_path):
+    monkeypatch.setattr(runner, "resolve_wordlist", lambda name: tmp_path / name)
+
+    def write_report(target, output, *args, **kwargs):
+        output.write_text(json.dumps(_report(target)))
+
+    monkeypatch.setattr(runner, "run_ffuf", write_report)
+    one_report_bytes = len(json.dumps(_report("one")))
+    with (
+        resources.report_limit(one_report_bytes),
+        pytest.raises(resources.ResourceLimitError, match="merged ffuf"),
+    ):
+        handlers.FfufHandler().execute(["one", "two"], tmp_path, configs.FfufConfig())
+    assert not (tmp_path / "ffuf_import.jsonl").exists()
 
 
 def test_execute_returns_none_when_nothing_was_found(monkeypatch, tmp_path):

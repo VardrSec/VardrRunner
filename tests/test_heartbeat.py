@@ -316,7 +316,7 @@ def test_send_heartbeat_skips_when_identity_is_broken(caplog):
 # ---------------------------------------------------------------------------
 
 
-def test_run_jobs_sends_heartbeat_before_executing(tmp_path):
+def test_run_jobs_sends_heartbeat_before_executing(installed_queue_guard, tmp_path):
     output_file = tmp_path / "httpx.jsonl"
     output_file.write_text('{"url":"https://example.com"}\n')
 

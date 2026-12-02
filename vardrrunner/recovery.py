@@ -13,7 +13,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from vardrrunner import api, errors, handlers, redaction
+from vardrrunner import api, errors, handlers, redaction, resources
 from vardrrunner.journal import Journal, JournalError, Phase, RunRecord, normalize_backend_url
 
 
@@ -121,6 +121,10 @@ def _resume_artifact(
             errors.FailureCategory.UNSUPPORTED_JOB,
             f"cannot recover unsupported tool {record.tool!r}",
         )
+    try:
+        resources.enforce_artifact(artifact, resources.report_byte_limit())
+    except resources.ResourceLimitError as exc:
+        return _fail_claimed(store, client, record, errors.FailureCategory.ARTIFACT_LIMIT, str(exc))
     current = record
     if current.phase == Phase.EXECUTING:
         current = store.attach_artifact(current.run_id, artifact)
@@ -177,11 +181,15 @@ def reconcile(
     client: api.VardrMapClient,
     backend_url: str,
     console: Console | None = None,
+    *,
+    job_id: str | None = None,
 ) -> ReconciliationResult:
     """Reconcile every unfinished run belonging to the configured backend."""
     counts = {"examined": 0, "recovered": 0, "failed": 0, "deferred": 0, "foreign": 0}
     expected_backend = normalize_backend_url(backend_url)
     for record in store.unfinished():
+        if job_id is not None and record.job_id != job_id:
+            continue
         counts["examined"] += 1
         if record.command_profile.get("standalone_profile") == "gate-fixed-http/1":
             # Local signed permission cannot become a Map upload or replay.

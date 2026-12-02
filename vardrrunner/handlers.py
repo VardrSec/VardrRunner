@@ -15,10 +15,12 @@ import hashlib
 import json
 import logging
 import os
+from collections.abc import Iterator
+from itertools import chain
 from pathlib import Path
 from typing import Any, Generic, TypeVar
 
-from vardrrunner import api, configs, keychain, manifests, redaction, runner
+from vardrrunner import api, configs, keychain, manifests, redaction, resources, runner
 from vardrrunner import config as runner_config
 from vardrrunner.targets import _is_wildcard, _resolve_targets
 
@@ -31,14 +33,7 @@ def _extract_jsonl_field(output: Path, *fields: str) -> list[str]:
     """
     targets: list[str] = []
     try:
-        for line in output.read_text().splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
+        for obj in runner.iter_jsonl_objects(output):
             for field in fields:
                 val = obj.get(field)
                 if val:
@@ -60,23 +55,9 @@ def _write_host_import_jsonl(hosts: list[str], source: str, path: Path) -> None:
             fh.write(json.dumps({"host": host, "source": source}) + "\n")
 
 
-def _read_jsonl_objects(path: Path) -> list[dict[str, Any]]:
-    """Every JSON object in a JSONL file; blank, malformed, and non-object lines are skipped."""
-    if not path.exists():
-        return []
-    objects = []
-    with path.open(encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(obj, dict):
-                objects.append(obj)
-    return objects
+def _read_jsonl_objects(path: Path) -> Iterator[dict[str, Any]]:
+    if path.exists():
+        yield from runner.iter_jsonl_objects(path)
 
 
 def _write_jsonl(records: list[dict[str, Any]], path: Path) -> None:
@@ -124,7 +105,7 @@ def _upload_jsonl_in_chunks(
         count = result.get("import_record", {}).get("imported_count", 0)
         return count if isinstance(count, int) else 0
 
-    if output.stat().st_size <= max_bytes:
+    if resources.enforce_artifact(output, resources.report_byte_limit()) <= max_bytes:
         return _count(
             client.import_file(
                 engagement_id, tool, str(output), **({"job_id": job_id} if job_id else {})
@@ -136,22 +117,26 @@ def _upload_jsonl_in_chunks(
     try:
         chunk: list[bytes] = []
         size = 0
-        with output.open("rb") as fh:
-            lines = [line if line.endswith(b"\n") else line + b"\n" for line in fh if line.strip()]
-        for line in lines + [b""]:
+        lines = (line for line in resources.report_lines(output) if line.strip())
+        for line in chain(lines, (b"",)):
+            if line and not line.endswith(b"\n"):
+                line += b"\n"
+            if len(line) > max_bytes:
+                raise resources.ResourceLimitError("report line exceeds upload chunk size")
             if chunk and (not line or size + len(line) > max_bytes):
                 piece = output.with_name(f"{output.stem}.part{len(pieces) + 1}.jsonl")
-                piece.write_bytes(b"".join(chunk))
                 pieces.append(piece)
-                total += _count(
-                    client.import_file(
-                        engagement_id, tool, str(piece), **({"job_id": job_id} if job_id else {})
-                    )
-                )
+                piece.write_bytes(b"".join(chunk))
                 chunk, size = [], 0
             if line:
                 chunk.append(line)
                 size += len(line)
+        for piece in pieces:
+            total += _count(
+                client.import_file(
+                    engagement_id, tool, str(piece), **({"job_id": job_id} if job_id else {})
+                )
+            )
     finally:
         for piece in pieces:
             piece.unlink(missing_ok=True)
@@ -413,7 +398,9 @@ class SubfinderHandler(ToolHandler[configs.SubfinderConfig]):
         runner.run_subfinder(targets, sf_output, timeout=config.timeout)
         if not sf_output.exists() or sf_output.stat().st_size == 0:
             return None
-        hosts = [line.strip() for line in sf_output.read_text().splitlines() if line.strip()]
+        hosts = [
+            line.decode().strip() for line in resources.report_lines(sf_output) if line.strip()
+        ]
         if not hosts:
             return None
         # Convert discovered hosts into httpx-compatible JSONL for the import endpoint.
@@ -462,7 +449,7 @@ class DnsxHandler(ToolHandler[configs.DnsxConfig]):
         runner.run_dnsx(targets, out, timeout=config.timeout)
         if not out.exists() or out.stat().st_size == 0:
             return None
-        hosts = [line.strip() for line in out.read_text().splitlines() if line.strip()]
+        hosts = [line.decode().strip() for line in resources.report_lines(out) if line.strip()]
         if not hosts:
             return None
         # Resolvable hosts become recon targets (httpx-compatible JSONL).
@@ -825,7 +812,7 @@ def _ffuf_records(output: Path) -> list[dict[str, Any]]:
     and one bad row should not discard the rest of a long scan.
     """
     try:
-        raw = output.read_text(encoding="utf-8", errors="replace")
+        raw = resources.read_report(output).decode("utf-8", errors="replace")
     except OSError as exc:
         raise runner.ToolError(
             f"ffuf left no readable report at {output.name}: {exc.__class__.__name__}. "
@@ -844,6 +831,8 @@ def _ffuf_records(output: Path) -> list[dict[str, Any]]:
             f"ffuf's report at {output.name} has no 'results' array, so the run's outcome "
             "is unknown. The job fails rather than report no matches."
         )
+    if len(results) > resources.MAX_REPORT_LINES:
+        raise resources.ResourceLimitError("ffuf report exceeds local record count limit")
     records = []
     for item in results:
         if not isinstance(item, dict):
@@ -908,6 +897,8 @@ class FfufHandler(ToolHandler[configs.FfufConfig]):
         wordlist = runner.resolve_wordlist(config.wordlist)
         records: list[dict[str, Any]] = []
         seen: set[str] = set()
+        merged_bytes = 0
+        maximum = resources.report_byte_limit()
         for index, target in enumerate(targets, start=1):
             # ffuf exits 0 with a valid empty report for a host that refuses the
             # connection, so without this an unreachable target is reported as a clean
@@ -933,6 +924,9 @@ class FfufHandler(ToolHandler[configs.FfufConfig]):
             )
             for record in _ffuf_records(report):
                 if record["url"] not in seen:
+                    merged_bytes += len(json.dumps(record)) + len(os.linesep)
+                    if merged_bytes > maximum or len(records) >= resources.MAX_REPORT_LINES:
+                        raise resources.ResourceLimitError("merged ffuf report exceeds local limit")
                     seen.add(record["url"])
                     records.append(record)
         if not records:
@@ -1056,7 +1050,7 @@ def _read_dalfox_findings(output: Path) -> list[dict[str, Any]]:
     truncated, or left behind by a run that failed.
     """
     try:
-        raw = output.read_text(encoding="utf-8", errors="replace")
+        raw = resources.read_report(output).decode("utf-8", errors="replace")
     except OSError as exc:
         raise runner.ToolError(
             f"dalfox left no readable report ({exc.__class__.__name__}), so the run's "
@@ -1086,7 +1080,7 @@ def _dalfox_incomplete(output: Path) -> bool:
     log is the person who needs to know that.
     """
     try:
-        report = json.loads(output.read_text(encoding="utf-8", errors="replace"))
+        report = json.loads(resources.read_report(output).decode("utf-8", errors="replace"))
     except (OSError, ValueError):
         return False
     meta = report.get("meta") if isinstance(report, dict) else None
@@ -1166,7 +1160,7 @@ class VardrGateHandler(ToolHandler[configs.VardrGateConfig]):
         )
         # Bind the result to the reviewed spec, before local secrets were resolved.
         # Keep it in the artifact so crash recovery uploads the same binding.
-        result = json.loads(output.read_text(encoding="utf-8"))
+        result = json.loads(resources.read_report(output).decode("utf-8"))
         if not isinstance(result, dict):
             raise runner.ToolError("VardrGate returned an unexpected result shape")
         if result.get("error") == "execution_in_progress":
@@ -1198,7 +1192,7 @@ class VardrGateHandler(ToolHandler[configs.VardrGateConfig]):
     def upload(
         self, client: api.VardrMapClient, engagement_id: str, output: Path, job_id: str = ""
     ) -> str:
-        result = json.loads(output.read_text(encoding="utf-8"))
+        result = json.loads(resources.read_report(output).decode("utf-8"))
         if job_id:
             client.post(f"/jobs/{job_id}/upload", json=result)
         findings = result.get("findings") or []
@@ -1207,7 +1201,7 @@ class VardrGateHandler(ToolHandler[configs.VardrGateConfig]):
         return f"{len(findings)} finding(s)"
 
     def completion_error(self, output: Path) -> str | None:
-        result = json.loads(output.read_text(encoding="utf-8"))
+        result = json.loads(resources.read_report(output).decode("utf-8"))
         if any(p.get("status") != "passed" for p in result.get("preflight", [])):
             return "Identity preflight failed; review credentials and principal metadata before a new job"
         return None

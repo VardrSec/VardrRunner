@@ -61,7 +61,9 @@ def execute(scenario):
     )
 
 
-def test_revoke_while_operator_confirmation_prevents_claim(scenario, monkeypatch):
+def test_revoke_while_operator_confirmation_prevents_claim(
+    installed_queue_guard, scenario, monkeypatch
+):
     job, client, _, _ = scenario
     monkeypatch.setattr(
         jobs, "_confirm", lambda *_: grants.Store().revoke(ISSUER, "eng", ORIGIN, "env", REFERENCE)
@@ -72,7 +74,7 @@ def test_revoke_while_operator_confirmation_prevents_claim(scenario, monkeypatch
     tool.assert_not_called()
 
 
-def test_revoke_during_claim_response_prevents_execution(scenario):
+def test_revoke_during_claim_response_prevents_execution(installed_queue_guard, scenario):
     job, client, _, _ = scenario
 
     def claim(_):
@@ -87,7 +89,9 @@ def test_revoke_during_claim_response_prevents_execution(scenario):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="actual Windows process and journal failure recovery")
-def test_post_creation_failure_stays_fenced_without_controlled(scenario, tmp_path):
+def test_post_creation_failure_stays_fenced_without_controlled(
+    installed_queue_guard, scenario, tmp_path
+):
     _, client, store, _ = scenario
     partial = tmp_path / "vardrgate_result.json"
     childpid = tmp_path / "child.pid"
@@ -162,7 +166,7 @@ def test_cli_grants_are_explicit_and_legacy_namespace_unchanged(monkeypatch):
     assert cli.invoke(app, ["credentials", "revoke", *common, "--issuer", ISSUER]).exit_code == 1
 
 
-def test_expiry_after_confirmation_before_claim(scenario, monkeypatch):
+def test_expiry_after_confirmation_before_claim(installed_queue_guard, scenario, monkeypatch):
     # The fixture issued using the real clock; advance only after confirmation.
     original = grants.now
     monkeypatch.setattr(

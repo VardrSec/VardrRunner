@@ -332,6 +332,7 @@ class ManagedGate:
             )
             cfg = replace(cfg, engagement_id=checked.engagement_id)
             with (
+                resources.report_limit(self.permission["max_artifact_bytes"]),
                 launch_guard.deadline(self.until.timestamp()),
                 launch_guard.monotonic_deadline(self.hard_end),
                 launch_guard.revalidation(self._launch_check),

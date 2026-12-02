@@ -418,7 +418,7 @@ USER root
 RUN python -m pip install --no-cache-dir '/opt/runner[authorization,mcp]'
 # Nmap is deliberately not installed: its license terms are unresolved for distribution. libpcap is for naabu.
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends libpcap0.8 ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends libpcap0.8 ca-certificates nftables iproute2 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=libpcap-build /out/packages/ /tmp/libpcap-security/
 RUN dpkg --install /tmp/libpcap-security/*.deb && rm -rf /tmp/libpcap-security

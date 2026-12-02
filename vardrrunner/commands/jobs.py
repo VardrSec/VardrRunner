@@ -13,7 +13,7 @@ import logging
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from typing import Any, cast
 
 import typer
@@ -27,6 +27,7 @@ from vardrrunner import (
     configs,
     controlled_jobs,
     credential_grants,
+    egress_context,
     errors,
     execution_control,
     handlers,
@@ -148,6 +149,9 @@ def _execute_one(
     duration_budget: int | None = None,
 ) -> None:
     """Run a single job through the uniform lifecycle, delegating specifics to its handler."""
+    binding = egress_context.require()
+    if binding.job_id is not None and job.get("id") != binding.job_id:
+        raise egress_context.GuardError("job is outside this invocation's destination grant")
     _require_duration_control(duration_budget, controlled)
     if expiring_grants:
         with credential_grants.required(str(client.base)):
@@ -492,8 +496,10 @@ def _execute_one(
         assert journal_store is not None and record is not None
         monitored_id = record.run_id
         monitor = client.monitor(lambda: journal_store.stop_requested(monitored_id))
+    execution = ExitStack()
     try:
-        monitor.__enter__()
+        execution.enter_context(resources.report_limit(limits.max_artifact_bytes))
+        execution.enter_context(monitor)
         con.print(f"Running {redaction.redact_rich_text(label)}…")
         _emit(client, job_id, "running", f"running {label}")
         if journal_store is not None and record is not None:
@@ -527,12 +533,7 @@ def _execute_one(
             finish(Phase.DONE, "done")
             return
 
-        try:
-            resources.enforce_artifact(output, limits.max_artifact_bytes)
-        except resources.ResourceLimitError as e:
-            _fail_job(client, con, job_id, str(e))
-            finish(Phase.FAILED, "failed", errors.FailureCategory.ARTIFACT_LIMIT, str(e))
-            return
+        resources.enforce_artifact(output, limits.max_artifact_bytes)
 
         if journal_store is not None and record is not None:
             record = journal_store.attach_artifact(record.run_id, output)
@@ -610,6 +611,9 @@ def _execute_one(
                     Phase.FAILED if tool_failure else Phase.INTERRUPTED, outcome, category, str(e)
                 )
         con.print(f"[yellow]Execution {outcome}; partial files retained.[/yellow]")
+    except resources.ResourceLimitError as e:
+        _fail_job(client, con, job_id, str(e))
+        finish(Phase.FAILED, "failed", errors.FailureCategory.ARTIFACT_LIMIT, str(e))
     except runner.ToolTimeout as e:
         _fail_job(client, con, job_id, str(e))
         finish(Phase.FAILED, "failed", errors.FailureCategory.TOOL_TIMEOUT, str(e))
@@ -622,7 +626,7 @@ def _execute_one(
         )
         finish(Phase.FAILED, "failed", category, str(e))
     finally:
-        monitor.__exit__(None, None, None)
+        execution.close()
 
 
 def execute_pending_jobs(
@@ -647,7 +651,16 @@ def execute_pending_jobs(
     `jobs run` asks again, which is how lifting stop-work takes effect.
     """
     _require_duration_control(duration_budget, controlled)
-    jobs_list = client.pending_jobs()
+    binding = egress_context.require()
+    jobs_list = (
+        client.pending_jobs(job_id=binding.job_id) if binding.job_id else client.pending_jobs()
+    )
+    if binding.job_id is not None:
+        jobs_list = [
+            job for job in jobs_list if isinstance(job, dict) and job.get("id") == binding.job_id
+        ]
+        if len(jobs_list) > 1:
+            raise egress_context.GuardError("duplicate pending job for this destination grant")
     if not jobs_list:
         return 0
 
@@ -745,6 +758,11 @@ def run_jobs(
     ):
         console.print("[red]--duration-budget requires --controlled and 1–86400 seconds.[/red]")
         raise typer.Exit(2)
+    try:
+        binding = egress_context.require()
+    except egress_context.GuardError as exc:
+        console.print(f"[red]Jobs blocked:[/red] {exc}")
+        raise typer.Exit(1) from exc
     report = send_heartbeat(quiet=True)
     if isinstance(report, compatibility.CompatibilityReport) and not report.compatible:
         console.print(
@@ -762,7 +780,7 @@ def run_jobs(
             f"[red]Invalid runner resource policy:[/red] {redaction.redact_rich_exception(exc)}"
         )
         raise typer.Exit(1) from exc
-    reconcile(journal_store, client, url, console)
+    reconcile(journal_store, client, url, console, job_id=binding.job_id)
     executed = execute_pending_jobs(
         client,
         console,

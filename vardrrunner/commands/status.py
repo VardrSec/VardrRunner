@@ -147,6 +147,8 @@ def run_status() -> None:
         console.print("[dim]Next steps:[/dim]")
         console.print("  vardrrunner engagements")
         console.print("  vardrrunner jobs list")
-        console.print("  vardrrunner jobs run")
+        console.print(
+            "  From the Full installation directory: python3 vardrsec.py runner -- jobs run"
+        )
 
     console.print()

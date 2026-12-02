@@ -144,5 +144,5 @@ def initialize(
 
     console.print("\n[bold green]VardrRunner setup complete.[/bold green]")
     console.print(
-        "Run `vardrrunner jobs run` when you want to scan; nothing runs in the background."
+        "Use the Full installation's guarded launcher for pending jobs. By default, nothing runs in the background."
     )

@@ -85,7 +85,9 @@ def test_selected_playbook_prompt_expands_without_fetch_and_explains_unknowns():
 
 
 @pytest.mark.parametrize("changed", [True, False])
-def test_case_changed_at_claim_never_runs_previously_resolved_targets(tmp_path, changed):
+def test_case_changed_at_claim_never_runs_previously_resolved_targets(
+    installed_queue_guard, tmp_path, changed
+):
     spec = {"id": "original"}
     handler = MagicMock(tool="vardrgate")
     handler.resolve_targets.return_value = ["https://api.example.test/object"]

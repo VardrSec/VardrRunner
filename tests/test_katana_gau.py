@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from vardrrunner import api, config, configs, handlers, runner, toolchain
+from vardrrunner import api, config, configs, handlers, resources, runner, toolchain
 
 KATANA_LINE = {
     "timestamp": "2026-10-08T03:27:47-05:00",
@@ -433,6 +433,16 @@ def test_pieces_are_removed_when_an_upload_fails(tmp_path):
     with pytest.raises(RuntimeError, match="upload failed"):
         handlers._upload_jsonl_in_chunks(client, "eng", "katana", out, max_bytes=150)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["katana_import.jsonl"]
+
+
+def test_oversized_line_cannot_trigger_partial_upload(tmp_path):
+    out = tmp_path / "gau_import.jsonl"
+    out.write_bytes(b"{}\n{}\n{}\n" + b"x" * 20)
+    client, _ = _recording_client()
+    with pytest.raises(resources.ResourceLimitError, match="upload chunk"):
+        handlers._upload_jsonl_in_chunks(client, "eng", "gau", out, max_bytes=6)
+    client.import_file.assert_not_called()
+    assert list(tmp_path.iterdir()) == [out]
 
 
 def test_chunking_tolerates_blank_lines_missing_newline_and_odd_counts(tmp_path):
