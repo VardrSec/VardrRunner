@@ -206,6 +206,10 @@ class EgressPacketTests(unittest.TestCase):
                     serialization.NoEncryption(),
                 )
             )
+            # The private temp directory belongs to the host test user. Bind only
+            # the two fixture files so the non-root Linux listener can read them.
+            for filename in ("server.crt", "server.key"):
+                (work / filename).chmod(0o644)
             docker("network", "create", "--internal", "--ipv6", network)
             cleanup.callback(docker, "network", "rm", network)
             script = str(Path(__file__).resolve())
@@ -231,7 +235,9 @@ class EgressPacketTests(unittest.TestCase):
                     "--network-alias",
                     alias,
                     "-v",
-                    f"{work}:/fixture:ro",
+                    f"{work / 'server.crt'}:/fixture/server.crt:ro",
+                    "-v",
+                    f"{work / 'server.key'}:/fixture/server.key:ro",
                     image,
                     "-I",
                     "/test.py",
