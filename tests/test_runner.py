@@ -289,7 +289,6 @@ def test_parse_naabu_json(tmp_path):
     f.write_text(
         '{"host":"a.example.com","ip":"1.2.3.4","port":443,"protocol":"tcp"}\n'
         "\n"  # blank line ignored
-        "not-json\n"  # malformed line ignored
         '{"ip":"5.6.7.8","port":80}\n'  # host falls back to ip; protocol defaults tcp
     )
     services = runner.parse_naabu_json(f)
@@ -308,7 +307,39 @@ def test_parse_naabu_json(tmp_path):
 
 
 def test_parse_naabu_json_missing_file(tmp_path):
-    assert runner.parse_naabu_json(tmp_path / "nope.json") == []
+    with pytest.raises(runner.ToolError, match="unknown"):
+        runner.parse_naabu_json(tmp_path / "nope.json")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"not-json\n",
+        b"\xff\n",
+        b"NaN\n",
+        b"{}\n",
+        b'{"host":"a.test"}\n',
+        b'{"host":"a.test","port":443,"extra":1e999}\n',
+        b'{"host":"a.test","port":443}\nnot-json\n',
+    ],
+)
+def test_parse_naabu_json_rejects_broken_or_unusable_reports(tmp_path, raw):
+    report = tmp_path / "naabu.jsonl"
+    report.write_bytes(raw)
+    with pytest.raises(runner.ToolError, match="unknown"):
+        runner.parse_naabu_json(report)
+
+
+def test_parse_naabu_json_accepts_blank_clean_report(tmp_path):
+    report = tmp_path / "naabu.jsonl"
+    report.write_text("\n  \n")
+    assert runner.parse_naabu_json(report) == []
+
+
+def test_jsonl_import_reader_remains_tolerant(tmp_path):
+    report = tmp_path / "import.jsonl"
+    report.write_bytes(b'broken\n{"url":"https://a.test"}\n')
+    assert list(runner.iter_jsonl_objects(report)) == [{"url": "https://a.test"}]
 
 
 # ---------------------------------------------------------------------------

@@ -390,19 +390,19 @@ def test_an_unreadable_report_fails_rather_than_reporting_no_matches(tmp_path, r
     path = tmp_path / "f.json"
     path.write_text(report)
     with pytest.raises(runner.ToolError, match="unknown"):
-        handlers._ffuf_records(path)
+        list(handlers._ffuf_records(path))
 
 
 def test_a_missing_report_fails(tmp_path):
     with pytest.raises(runner.ToolError, match="unknown"):
-        handlers._ffuf_records(tmp_path / "absent.json")
+        list(handlers._ffuf_records(tmp_path / "absent.json"))
 
 
 def test_a_valid_empty_report_is_a_real_empty_result(tmp_path):
     """This is the case that legitimately means "ffuf found no matches"."""
     path = tmp_path / "f.json"
     path.write_text(json.dumps({"results": []}))
-    assert handlers._ffuf_records(path) == []
+    assert list(handlers._ffuf_records(path)) == []
 
 
 def test_one_malformed_entry_does_not_discard_the_rest(tmp_path):
@@ -413,8 +413,138 @@ def test_one_malformed_entry_does_not_discard_the_rest(tmp_path):
             {"results": [{"no_url": 1}, "string", {"url": ""}, *_report("admin")["results"]]}
         )
     )
-    records = handlers._ffuf_records(path)
+    records = list(handlers._ffuf_records(path))
     assert [r["url"] for r in records] == ["https://a.test/admin"]
+
+
+def test_all_advertised_ffuf_entries_unusable_is_unknown(tmp_path):
+    path = tmp_path / "ffuf.json"
+    path.write_text(json.dumps({"results": [None, {"status": 200}]}))
+    with pytest.raises(runner.ToolError, match="unknown"):
+        list(handlers._ffuf_records(path))
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity", "1e999"])
+def test_ffuf_report_rejects_nonfinite_numbers(tmp_path, constant):
+    path = tmp_path / "ffuf.json"
+    path.write_text('{"results":[],"meta":' + constant + "}")
+    with pytest.raises(runner.ToolError, match="unknown"):
+        list(handlers._ffuf_records(path))
+
+
+def test_large_report_streams_without_whole_file_read(monkeypatch, tmp_path):
+    import tracemalloc
+
+    monkeypatch.setattr(runner, "resolve_wordlist", lambda name: tmp_path / "words")
+    monkeypatch.setattr(
+        resources,
+        "read_report",
+        lambda path: (_ for _ in ()).throw(AssertionError("whole report read")),
+    )
+
+    def write_report(target, output, *args, **kwargs):
+        with output.open("w") as report:
+            report.write('{"results":[')
+            for index in range(5000):
+                if index:
+                    report.write(",")
+                report.write(
+                    json.dumps({"url": f"https://a.test/{index}", "status": 200, "pad": "x" * 2048})
+                )
+            report.write("]}")
+
+    monkeypatch.setattr(runner, "run_ffuf", write_report)
+    tracemalloc.start()
+    try:
+        output = handlers.FfufHandler().execute(["https://a.test"], tmp_path, configs.FfufConfig())
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert output is not None
+    assert (tmp_path / "ffuf.1.json").stat().st_size > 10 * 1024**2
+    assert peak < 8 * 1024**2
+    with output.open() as report:
+        lines = sum(1 for _ in report)
+    assert lines == 5000
+
+
+def test_malformed_tail_discards_partial_merged_report(monkeypatch, tmp_path):
+    monkeypatch.setattr(runner, "resolve_wordlist", lambda name: tmp_path / "words")
+    monkeypatch.setattr(
+        runner,
+        "run_ffuf",
+        lambda target, output, *args, **kwargs: output.write_text(
+            '{"results":[{"url":"https://a.test/admin"}]} garbage'
+        ),
+    )
+    with pytest.raises(runner.ToolError, match="not valid JSON"):
+        handlers.FfufHandler().execute(["https://a.test"], tmp_path, configs.FfufConfig())
+    assert not (tmp_path / "ffuf_import.jsonl").exists()
+
+
+def test_excess_json_nesting_is_rejected(tmp_path):
+    path = tmp_path / "ffuf.json"
+    path.write_text('{"results":[' + "[" * 129 + "0" + "]" * 129 + "]}")
+    with pytest.raises(resources.ResourceLimitError, match="nesting limit"):
+        list(handlers._ffuf_records(path))
+
+
+def test_json_stream_handles_byte_boundaries_and_nested_fields(monkeypatch, tmp_path):
+    original = resources._BoundedReportReader.read
+    monkeypatch.setattr(
+        resources._BoundedReportReader,
+        "read",
+        lambda self, size=-1: original(self, min(size, 1)),
+    )
+    path = tmp_path / "ffuf.json"
+    path.write_text(
+        '{"meta":{"message":"bracket ] and escaped \\" quote"},'
+        '"results":[1e+2,{"url":"https://a.test/café\\uD83D\\uDE00",'
+        '"input":{"FUZZ":"nested"},"status":200}],"other":[1,{"x":[2,3]}]}',
+        encoding="utf-8",
+    )
+    assert list(handlers._ffuf_records(path)) == [
+        {
+            "url": "https://a.test/café😀",
+            "input": {"FUZZ": "nested"},
+            "status": 200,
+            "length": None,
+            "words": None,
+            "lines": None,
+            "content-type": "",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "report",
+    ['{"results":[{"url":"https://a.test/"}]', '{"results":[],}', '{"results":[1,]}'],
+)
+def test_truncated_and_malformed_json_stream_fails(tmp_path, report):
+    path = tmp_path / "ffuf.json"
+    path.write_text(report)
+    with pytest.raises(runner.ToolError, match="unknown"):
+        list(handlers._ffuf_records(path))
+
+
+def test_invalid_utf8_report_cannot_count_as_clean(tmp_path):
+    path = tmp_path / "ffuf.json"
+    path.write_bytes(b'{"results":[],"meta":"\xff"}')
+    with pytest.raises(runner.ToolError, match="unknown"):
+        list(handlers._ffuf_records(path))
+
+
+def test_json_stream_bounds_one_value_and_total_records(monkeypatch, tmp_path):
+    path = tmp_path / "ffuf.json"
+    path.write_text(json.dumps({"results": [{"url": "https://a.test/" + "x" * 128}]}))
+    monkeypatch.setattr(resources, "MAX_JSON_VALUE_CHARS", 64)
+    with pytest.raises(resources.ResourceLimitError, match="value exceeds"):
+        list(handlers._ffuf_records(path))
+    monkeypatch.setattr(resources, "MAX_JSON_VALUE_CHARS", 2 * 1024**2)
+    monkeypatch.setattr(resources, "MAX_REPORT_LINES", 2)
+    path.write_text(json.dumps({"results": [1, 2, 3]}))
+    with pytest.raises(resources.ResourceLimitError, match="record count"):
+        list(handlers._ffuf_records(path))
 
 
 def test_execute_fails_the_job_when_a_report_is_unreadable(monkeypatch, tmp_path):

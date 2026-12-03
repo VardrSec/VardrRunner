@@ -10,6 +10,7 @@ claim/event/failure handling and the executor stays small.
 Adding a tool is a one-file change: write a handler and register it below.
 """
 
+import codecs
 import copy
 import hashlib
 import json
@@ -56,8 +57,10 @@ def _write_host_import_jsonl(hosts: list[str], source: str, path: Path) -> None:
 
 
 def _read_jsonl_objects(path: Path) -> Iterator[dict[str, Any]]:
-    if path.exists():
-        yield from runner.iter_jsonl_objects(path)
+    try:
+        yield from runner.iter_jsonl_objects(path, strict=True)
+    except OSError as exc:
+        raise runner.ToolError("Tool left no readable JSONL report; outcome unknown") from exc
 
 
 def _write_jsonl(records: list[dict[str, Any]], path: Path) -> None:
@@ -86,6 +89,20 @@ def _wildcard_domains(client: api.VardrMapClient, engagement_id: str) -> list[st
 UPLOAD_CHUNK_BYTES = 1_500_000
 
 
+def _validate_tool_jsonl(path: Path, tool: str = "") -> None:
+    """Reject a broken tool report before any upload can mark the job done."""
+    for obj in _read_jsonl_objects(path):
+        if tool == "httpx" and not any(
+            isinstance(obj.get(key), str) and obj[key] for key in ("url", "host")
+        ):
+            raise runner.ToolError("httpx report has no usable target; outcome unknown")
+        if tool == "nuclei" and not (
+            any(isinstance(obj.get(key), str) and obj[key] for key in ("template-id", "templateID"))
+            and any(isinstance(obj.get(key), str) and obj[key] for key in ("matched-at", "host"))
+        ):
+            raise runner.ToolError("nuclei report has no usable finding target; outcome unknown")
+
+
 def _upload_jsonl_in_chunks(
     client: api.VardrMapClient,
     engagement_id: str,
@@ -105,6 +122,7 @@ def _upload_jsonl_in_chunks(
         count = result.get("import_record", {}).get("imported_count", 0)
         return count if isinstance(count, int) else 0
 
+    _validate_tool_jsonl(output)
     if resources.enforce_artifact(output, resources.report_byte_limit()) <= max_bytes:
         return _count(
             client.import_file(
@@ -268,6 +286,7 @@ class HttpxHandler(ToolHandler[configs.HttpxConfig]):
     def upload(
         self, client: api.VardrMapClient, engagement_id: str, output: Path, job_id: str = ""
     ) -> str:
+        _validate_tool_jsonl(output, "httpx")
         result = client.import_file(
             engagement_id, "httpx", str(output), **({"job_id": job_id} if job_id else {})
         )
@@ -315,6 +334,7 @@ class NucleiHandler(ToolHandler[configs.NucleiConfig]):
     def upload(
         self, client: api.VardrMapClient, engagement_id: str, output: Path, job_id: str = ""
     ) -> str:
+        _validate_tool_jsonl(output, "nuclei")
         result = client.import_file(
             engagement_id, "nuclei", str(output), **({"job_id": job_id} if job_id else {})
         )
@@ -717,7 +737,9 @@ class KatanaHandler(ToolHandler[configs.KatanaConfig]):
         )
         seen: set[tuple[str, str]] = set()
         records = []
+        objects = 0
         for obj in _read_jsonl_objects(raw_output):
+            objects += 1
             record = _katana_record(obj)
             if record is None:
                 continue
@@ -726,6 +748,8 @@ class KatanaHandler(ToolHandler[configs.KatanaConfig]):
                 seen.add(key)
                 records.append(record)
         if not records:
+            if objects:
+                raise runner.ToolError("katana report has no usable endpoints; outcome unknown")
             return None
         import_path = run_dir / "katana_import.jsonl"
         _write_jsonl(records, import_path)
@@ -771,12 +795,16 @@ class GauHandler(ToolHandler[configs.GauConfig]):
             timeout=config.timeout,
         )
         urls = []
+        objects = 0
         for obj in _read_jsonl_objects(raw_output):
+            objects += 1
             url = obj.get("url")
             if isinstance(url, str) and url:
                 urls.append(url)
         urls = list(dict.fromkeys(urls))
         if not urls:
+            if objects:
+                raise runner.ToolError("gau report has no usable URLs; outcome unknown")
             return None
         import_path = run_dir / "gau_import.jsonl"
         _write_jsonl([{"url": url, "source": "gau"} for url in urls], import_path)
@@ -792,7 +820,162 @@ class GauHandler(ToolHandler[configs.GauConfig]):
         return _extract_jsonl_field(output, "url")
 
 
-def _ffuf_records(output: Path) -> list[dict[str, Any]]:
+class _ReportShapeError(ValueError):
+    """A valid JSON report lacks the tool's required result array."""
+
+
+class _JSONCursor:
+    """Decode one JSON value at a time from a bounded binary report stream."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
+        self.json_decoder = runner.strict_json_decoder()
+        self.buffer = ""
+        self.position = 0
+        self.eof = False
+        self.nesting = 0
+        self.in_string = False
+        self.escaped = False
+
+    def _fill(self) -> None:
+        chunk = self.stream.read(64 * 1024)
+        self.buffer = self.buffer[self.position :]
+        self.position = 0
+        decoded = self.decoder.decode(chunk, final=not chunk)
+        for char in decoded:
+            if self.in_string:
+                if self.escaped:
+                    self.escaped = False
+                elif char == "\\":
+                    self.escaped = True
+                elif char == '"':
+                    self.in_string = False
+            elif char == '"':
+                self.in_string = True
+            elif char in "[{":
+                self.nesting += 1
+                if self.nesting > resources.MAX_JSON_DEPTH:
+                    raise resources.ResourceLimitError("JSON report exceeds local nesting limit")
+            elif char in "]}":
+                self.nesting -= 1
+        self.buffer += decoded
+        self.eof = not chunk
+
+    def peek(self) -> str:
+        while True:
+            while self.position < len(self.buffer) and self.buffer[self.position] in " \t\r\n":
+                self.position += 1
+            if self.position < len(self.buffer):
+                return self.buffer[self.position]
+            if self.eof:
+                return ""
+            self._fill()
+
+    def consume(self, expected: str) -> None:
+        if self.peek() != expected:
+            raise ValueError(f"Expected JSON '{expected}'")
+        self.position += 1
+
+    def value(self) -> Any:
+        self.peek()
+        while True:
+            # One read may include a small lookahead beyond the current value.
+            if len(self.buffer) - self.position > resources.MAX_JSON_VALUE_CHARS + 64 * 1024:
+                raise resources.ResourceLimitError("JSON report value exceeds local size limit")
+            try:
+                value, end = self.json_decoder.raw_decode(self.buffer, self.position)
+            except json.JSONDecodeError:
+                if len(self.buffer) - self.position > resources.MAX_JSON_VALUE_CHARS:
+                    raise resources.ResourceLimitError(
+                        "JSON report value exceeds local size limit"
+                    ) from None
+                if self.eof:
+                    raise
+                self._fill()
+                continue
+            if end - self.position > resources.MAX_JSON_VALUE_CHARS:
+                raise resources.ResourceLimitError("JSON report value exceeds local size limit")
+            if (
+                type(value) in (int, float)
+                and not self.eof
+                and self.buffer[end:] in (".", "e", "E", "e+", "e-", "E+", "E-")
+            ):
+                self._fill()
+                continue
+            # A number or literal at the end of a chunk may continue in the next.
+            if end == len(self.buffer) and not self.eof:
+                self._fill()
+                continue
+            self.position = end
+            return value
+
+    def skip_value(self) -> None:
+        """Validate and discard a compound value without materializing it."""
+        opening = self.peek()
+        if opening not in ("[", "{"):
+            self.value()
+            return
+        closing = "]" if opening == "[" else "}"
+        self.consume(opening)
+        if self.peek() == closing:
+            self.consume(closing)
+            return
+        while True:
+            if opening == "{":
+                if not isinstance(self.value(), str):
+                    raise ValueError("JSON object key must be a string")
+                self.consume(":")
+            self.skip_value()
+            if self.peek() != ",":
+                break
+            self.consume(",")
+        self.consume(closing)
+
+
+def _report_array_items(output: Path, key: str) -> Iterator[Any]:
+    """Parse one top-level JSON array without retaining the rest of the report."""
+    found = False
+    count = 0
+    with resources.report_stream(output) as stream:
+        cursor = _JSONCursor(stream)
+        cursor.consume("{")
+        if cursor.peek() != "}":
+            while True:
+                member = cursor.value()
+                if not isinstance(member, str):
+                    raise ValueError("JSON object key must be a string")
+                cursor.consume(":")
+                if member == key:
+                    if found or cursor.peek() != "[":
+                        raise _ReportShapeError(f"missing or duplicate '{key}' array")
+                    found = True
+                    cursor.consume("[")
+                    if cursor.peek() != "]":
+                        while True:
+                            count += 1
+                            if count > resources.MAX_REPORT_LINES:
+                                raise resources.ResourceLimitError(
+                                    f"{key} report exceeds local record count limit"
+                                )
+                            yield cursor.value()
+                            if cursor.peek() != ",":
+                                break
+                            cursor.consume(",")
+                    cursor.consume("]")
+                else:
+                    cursor.skip_value()
+                if cursor.peek() != ",":
+                    break
+                cursor.consume(",")
+        cursor.consume("}")
+        if cursor.peek():
+            raise ValueError("Trailing content after JSON report")
+    if not found:
+        raise _ReportShapeError(f"missing '{key}' array")
+
+
+def _ffuf_records(output: Path) -> Iterator[dict[str, Any]]:
     """Reduce one ffuf JSON report to the records VardrMap's ffuf importer reads.
 
     The keys are deliberately ffuf's own (``input.FUZZ``, ``status``,
@@ -809,41 +992,23 @@ def _ffuf_records(output: Path) -> list[dict[str, Any]]:
 
     A single malformed *entry* inside an otherwise valid results array is
     skipped rather than fatal: the report parsed, so the run is accounted for,
-    and one bad row should not discard the rest of a long scan.
+    and one bad row should not discard the rest of a long scan. An array with
+    advertised entries but no usable URL is an unknown outcome, not clean.
     """
+    advertised = 0
+    usable = 0
     try:
-        raw = resources.read_report(output).decode("utf-8", errors="replace")
-    except OSError as exc:
-        raise runner.ToolError(
-            f"ffuf left no readable report at {output.name}: {exc.__class__.__name__}. "
-            "The run's outcome is unknown, so the job fails rather than report no matches."
-        ) from exc
-    try:
-        report = json.loads(raw)
-    except ValueError as exc:
-        raise runner.ToolError(
-            f"ffuf's report at {output.name} is not valid JSON, so the run's outcome is "
-            "unknown. The job fails rather than report no matches."
-        ) from exc
-    results = report.get("results") if isinstance(report, dict) else None
-    if not isinstance(results, list):
-        raise runner.ToolError(
-            f"ffuf's report at {output.name} has no 'results' array, so the run's outcome "
-            "is unknown. The job fails rather than report no matches."
-        )
-    if len(results) > resources.MAX_REPORT_LINES:
-        raise resources.ResourceLimitError("ffuf report exceeds local record count limit")
-    records = []
-    for item in results:
-        if not isinstance(item, dict):
-            continue
-        url = item.get("url")
-        if not isinstance(url, str) or not url:
-            continue
-        raw_input = item.get("input")
-        word = raw_input.get("FUZZ") if isinstance(raw_input, dict) else None
-        records.append(
-            {
+        for item in _report_array_items(output, "results"):
+            advertised += 1
+            if not isinstance(item, dict):
+                continue
+            url = item.get("url")
+            if not isinstance(url, str) or not url:
+                continue
+            usable += 1
+            raw_input = item.get("input")
+            word = raw_input.get("FUZZ") if isinstance(raw_input, dict) else None
+            yield {
                 "url": url,
                 "input": {"FUZZ": str(word) if word else ""},
                 "status": item.get("status"),
@@ -852,8 +1017,23 @@ def _ffuf_records(output: Path) -> list[dict[str, Any]]:
                 "lines": item.get("lines"),
                 "content-type": item.get("content-type") or "",
             }
-        )
-    return records
+        if advertised and not usable:
+            raise runner.ToolError("ffuf report has no usable result entries; outcome unknown")
+    except OSError as exc:
+        raise runner.ToolError(
+            f"ffuf left no readable report at {output.name}: {exc.__class__.__name__}. "
+            "The run's outcome is unknown, so the job fails rather than report no matches."
+        ) from exc
+    except _ReportShapeError as exc:
+        raise runner.ToolError(
+            f"ffuf's report at {output.name} has no usable 'results' array, so the run's "
+            "outcome is unknown. The job fails rather than report no matches."
+        ) from exc
+    except ValueError as exc:
+        raise runner.ToolError(
+            f"ffuf's report at {output.name} is not valid JSON, so the run's outcome is "
+            "unknown. The job fails rather than report no matches."
+        ) from exc
 
 
 class FfufHandler(ToolHandler[configs.FfufConfig]):
@@ -895,44 +1075,51 @@ class FfufHandler(ToolHandler[configs.FfufConfig]):
 
     def execute(self, targets: list[str], run_dir: Path, config: configs.FfufConfig) -> Path | None:
         wordlist = runner.resolve_wordlist(config.wordlist)
-        records: list[dict[str, Any]] = []
         seen: set[str] = set()
         merged_bytes = 0
         maximum = resources.report_byte_limit()
-        for index, target in enumerate(targets, start=1):
-            # ffuf exits 0 with a valid empty report for a host that refuses the
-            # connection, so without this an unreachable target is reported as a clean
-            # "found nothing". One request per target, before any fuzzing traffic.
-            unreachable = runner.probe_reachable(target)
-            if unreachable:
-                raise runner.ToolError(
-                    f"ffuf target {target} is unreachable ({unreachable}). ffuf would exit 0 "
-                    "with no results, which is indistinguishable from 'nothing found', so the "
-                    "job fails rather than report an empty result for a host that was never "
-                    "looked at."
-                )
-            report = run_dir / f"ffuf.{index}.json"
-            runner.run_ffuf(
-                target,
-                report,
-                wordlist,
-                extensions=config.extensions,
-                match_codes=config.match_codes,
-                rate=config.rate,
-                timeout=config.timeout,
-                headers=config.headers,
-            )
-            for record in _ffuf_records(report):
-                if record["url"] not in seen:
-                    merged_bytes += len(json.dumps(record)) + len(os.linesep)
-                    if merged_bytes > maximum or len(records) >= resources.MAX_REPORT_LINES:
-                        raise resources.ResourceLimitError("merged ffuf report exceeds local limit")
-                    seen.add(record["url"])
-                    records.append(record)
-        if not records:
-            return None
         import_path = run_dir / "ffuf_import.jsonl"
-        _write_jsonl(records, import_path)
+        try:
+            with import_path.open("w", encoding="utf-8", newline="\n") as merged:
+                for index, target in enumerate(targets, start=1):
+                    # ffuf exits 0 with a valid empty report for an unreachable host.
+                    # Probe once before fuzzing so this cannot masquerade as coverage.
+                    unreachable = runner.probe_reachable(target)
+                    if unreachable:
+                        raise runner.ToolError(
+                            f"ffuf target {target} is unreachable ({unreachable}). ffuf would "
+                            "exit 0 with no results, which is indistinguishable from 'nothing "
+                            "found', so the job fails rather than report an empty result for a "
+                            "host that was never looked at."
+                        )
+                    report = run_dir / f"ffuf.{index}.json"
+                    runner.run_ffuf(
+                        target,
+                        report,
+                        wordlist,
+                        extensions=config.extensions,
+                        match_codes=config.match_codes,
+                        rate=config.rate,
+                        timeout=config.timeout,
+                        headers=config.headers,
+                    )
+                    for record in _ffuf_records(report):
+                        if record["url"] in seen:
+                            continue
+                        line = json.dumps(record) + "\n"
+                        merged_bytes += len(line.encode("utf-8"))
+                        if merged_bytes > maximum or len(seen) >= resources.MAX_REPORT_LINES:
+                            raise resources.ResourceLimitError(
+                                "merged ffuf report exceeds local limit"
+                            )
+                        seen.add(record["url"])
+                        merged.write(line)
+        except Exception:
+            import_path.unlink(missing_ok=True)
+            raise
+        if not seen:
+            import_path.unlink()
+            return None
         return import_path
 
     def upload(
@@ -1017,7 +1204,7 @@ class DalfoxHandler(ToolHandler[configs.DalfoxConfig]):
             )
         if code == runner.DALFOX_EXIT_CLEAN and findings:
             raise runner.ToolError(
-                f"dalfox exited 0 (no findings) but its report contains {len(findings)}. "
+                f"dalfox exited 0 (no findings) but its report contains {findings}. "
                 "The process and the report disagree, so neither can be trusted; the job "
                 "fails rather than upload or discard them."
             )
@@ -1028,6 +1215,7 @@ class DalfoxHandler(ToolHandler[configs.DalfoxConfig]):
     def upload(
         self, client: api.VardrMapClient, engagement_id: str, output: Path, job_id: str = ""
     ) -> str:
+        _read_dalfox_findings(output)
         result = client.import_file(
             engagement_id, "dalfox", str(output), **({"job_id": job_id} if job_id else {})
         )
@@ -1040,8 +1228,8 @@ class DalfoxHandler(ToolHandler[configs.DalfoxConfig]):
         return f"imported {count} new XSS candidate(s){suffix}"
 
 
-def _read_dalfox_findings(output: Path) -> list[dict[str, Any]]:
-    """The finding objects in dalfox's report, or ToolError if the report is unusable.
+def _read_dalfox_findings(output: Path) -> int:
+    """Count finding objects in dalfox's report, or fail if it is unusable.
 
     "No findings" and "could not read the report" must never look alike: a valid
     ``{"findings": []}`` is a clean scan, while an absent file, unreadable file,
@@ -1050,26 +1238,29 @@ def _read_dalfox_findings(output: Path) -> list[dict[str, Any]]:
     truncated, or left behind by a run that failed.
     """
     try:
-        raw = resources.read_report(output).decode("utf-8", errors="replace")
+        advertised = 0
+        usable = 0
+        for item in _report_array_items(output, "findings"):
+            advertised += 1
+            usable += isinstance(item, dict)
+        if advertised and not usable:
+            raise runner.ToolError("dalfox report has no usable finding entries; outcome unknown")
+        return usable
     except OSError as exc:
         raise runner.ToolError(
             f"dalfox left no readable report ({exc.__class__.__name__}), so the run's "
             "outcome is unknown. The job fails rather than report no findings."
         ) from exc
-    try:
-        report = json.loads(raw)
+    except _ReportShapeError as exc:
+        raise runner.ToolError(
+            "dalfox's report has no usable 'findings' array, so the run's outcome is "
+            "unknown. The job fails rather than report no findings."
+        ) from exc
     except ValueError as exc:
         raise runner.ToolError(
             "dalfox's report is not valid JSON, so the run's outcome is unknown. The job "
             "fails rather than report no findings."
         ) from exc
-    findings = report.get("findings") if isinstance(report, dict) else None
-    if not isinstance(findings, list):
-        raise runner.ToolError(
-            "dalfox's report has no 'findings' array, so the run's outcome is unknown. "
-            "The job fails rather than report no findings."
-        )
-    return [f for f in findings if isinstance(f, dict)]
 
 
 def _dalfox_incomplete(output: Path) -> bool:
@@ -1080,11 +1271,32 @@ def _dalfox_incomplete(output: Path) -> bool:
     log is the person who needs to know that.
     """
     try:
-        report = json.loads(resources.read_report(output).decode("utf-8", errors="replace"))
+        incomplete = False
+        with resources.report_stream(output) as stream:
+            cursor = _JSONCursor(stream)
+            cursor.consume("{")
+            if cursor.peek() != "}":
+                while True:
+                    member = cursor.value()
+                    if not isinstance(member, str):
+                        raise ValueError("JSON object key must be a string")
+                    cursor.consume(":")
+                    if member == "meta":
+                        meta = cursor.value()
+                        incomplete = (
+                            bool(meta.get("incomplete")) if isinstance(meta, dict) else False
+                        )
+                    else:
+                        cursor.skip_value()
+                    if cursor.peek() != ",":
+                        break
+                    cursor.consume(",")
+            cursor.consume("}")
+            if cursor.peek():
+                raise ValueError("Trailing content after JSON report")
+        return incomplete
     except (OSError, ValueError):
         return False
-    meta = report.get("meta") if isinstance(report, dict) else None
-    return bool(meta.get("incomplete")) if isinstance(meta, dict) else False
 
 
 class VardrGateHandler(ToolHandler[configs.VardrGateConfig]):
@@ -1134,6 +1346,28 @@ class VardrGateHandler(ToolHandler[configs.VardrGateConfig]):
         output = run_dir / "vardrgate_result.json"
         # Resolve credential references to real values locally, keeping secrets
         # out of the backend. Raises ConfigError if a referenced secret is missing.
+        case_snapshot_json = None
+        if request_guard is not None:
+            # Gate checks local consistency between this unresolved case, the
+            # managed plan hash and the resolved literal job.
+            case_snapshot_json = json.dumps(
+                config.test_case,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+                allow_nan=False,
+            )
+            if hashlib.sha256(case_snapshot_json.encode("utf-8")).hexdigest() != request_guard.get(
+                "case_hash"
+            ):
+                raise runner.ToolError("Managed Gate case changed after plan verification")
+            for identity in configs.gate_identities(config.test_case):
+                cred = identity.get("credential")
+                if isinstance(cred, dict) and any(
+                    key in cred and (type(cred[key]) is not str or not cred[key])
+                    for key in ("value_env", "value_keychain")
+                ):
+                    raise runner.ToolError("Managed Gate credential reference is empty")
         test_case = _resolve_identity_secrets(config.test_case, config.engagement_id)
         execution = dict(config.execution)
         # Network access is a choice of the operator running this worker.
@@ -1141,7 +1375,9 @@ class VardrGateHandler(ToolHandler[configs.VardrGateConfig]):
         execution["allow_private_targets"] = (
             os.environ.get("VARDRRUNNER_ALLOW_PRIVATE_TARGETS") == "1"
         )
-        job = {"config": {"test_case": test_case, "execution": execution}}
+        job: dict[str, Any] = {"config": {"test_case": test_case, "execution": execution}}
+        if case_snapshot_json is not None:
+            job["config"]["case_snapshot_json"] = case_snapshot_json
         timeout = execution.get("timeout_seconds")
         guard_options: dict[str, Any] = (
             {"request_guard": request_guard} if request_guard is not None else {}

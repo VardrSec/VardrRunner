@@ -1177,9 +1177,27 @@ From the Full installation directory, run `python3 vardrsec.py runner -- jobs ru
 for ordinary queued jobs. The launcher starts a
 dedicated Linux network namespace and installs packet rules before the queue is
 processed. The rules protect host, metadata and control-plane addresses even
-when a tool follows a redirect or resolves a name again. For additional
-operator-protected service ranges, a local grant names one job and exact
-destination addresses, protocols and ports. The host, metadata endpoints and
+when a tool follows a redirect or resolves a name again. Full queued jobs also
+block RFC 1918, shared address space (`100.64.0.0/10`), benchmark networks
+(`198.18.0.0/15`), and IPv6 unique-local addresses (`fc00::/7`) by default.
+An operator can authorize a private destination with `--network-grant` naming
+one job and each exact address, TCP/UDP protocol and port. For example:
+
+```json
+{"job_id":"reviewed-job-id","destinations":[{"address":"10.20.30.40","protocol":"tcp","port":443}]}
+```
+
+```bash
+python3 vardrsec.py runner --network-grant /private/network-grant.json -- jobs run
+```
+
+Resolve every authorized DNS answer into an exact grant entry before launch;
+include any private redirect or later re-resolution destination that the job
+is permitted to contact. The grant does not authorize a hostname or an entire
+subnet. Private DNS resolvers also need exact UDP/TCP port 53 grants; Docker's
+embedded resolver retains its narrow built-in exception. Additional
+`VARDRRUNNER_PROTECTED_NETWORKS` ranges remain blocked unless an exact grant
+opens a destination. The host, metadata endpoints and
 installation control plane stay blocked to target tools. Runner keeps its
 own Map connection separate from tool traffic. Ordinary queue execution
 requires this enforcement backend. See the
@@ -1192,7 +1210,14 @@ It does not leave a worker running or poll for future jobs.
 Before claim, the runner validates the job schema, target shape/count, and free-disk
 reserve. It enforces the artifact byte ceiling before parsing tool reports and before
 upload. Line-based readers accept up to 100,000 physical lines and 2 MiB per line,
-including its terminator. Defaults are 500 targets, 100 MiB per artifact, 512 MiB
+including its terminator. The ffuf and dalfox JSON readers stream at most 100,000
+result entries, limit one JSON value to 2 MiB and nesting to 128 levels; these
+reports are not line-delimited, and malformed UTF-8 fails as an unknown outcome.
+Tool-produced JSONL is checked before upload: malformed JSON, invalid UTF-8,
+non-finite numbers and non-object lines fail the job. Blank JSONL reports are
+valid empty results, while reports advertising only unusable entries fail as unknown.
+HTTPx and Nuclei uploads also require their primary target fields in each row.
+Defaults are 500 targets, 100 MiB per artifact, 512 MiB
 free, and one worker. `VARDRRUNNER_MAX_CONCURRENT_JOBS` may enable up
 to eight workers across engagements; jobs belonging to one engagement always remain
 sequential and each worker uses an isolated API client.
@@ -1274,12 +1299,13 @@ Conflicting `program_id` and `engagement_id` fail before execution.
 `execution.timeout_seconds` and the runner subprocess timeout. Conflicting
 explicit timeouts are rejected.
 
-For an internal API engagement, set `VARDRRUNNER_ALLOW_PRIVATE_TARGETS=1` on
-in the Full launcher's environment before processing queued jobs. This opts
-that worker into Gate's private-target mode, including loopback, for all Gate
-jobs it executes. Unset it when finished. Only the exact value `1` enables it;
-backend job config cannot enable it. The queue's packet filter and VardrMap's
-stop-work switch still apply.
+For an internal API engagement, set `VARDRRUNNER_ALLOW_PRIVATE_TARGETS=1` in
+the Full launcher's environment and supply that job's `--network-grant` with
+each private destination. The environment flag opts Gate into its local
+private-target policy; it does not open network packets. Loopback, metadata,
+host, and installation-control addresses remain blocked by the queue packet
+filter. Only the exact value `1` enables Gate's local option; backend job
+config cannot enable it. VardrMap's stop-work switch still applies.
 
 ## API assessment guidance
 

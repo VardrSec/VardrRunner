@@ -44,7 +44,7 @@ def check_inside(granted):
     from vardrrunner import api, egress_bootstrap, egress_context
 
     job_id = egress_bootstrap.install()
-    assert job_id == ("fixture-job" if granted else None)
+    assert job_id == "fixture-job"
     egress_context.activate(job_id, os.environ["VARDRMAP_URL"])
     assert os.getresgid() == (10001, 10001, 10002)
     connect("allowed", 8040)
@@ -84,6 +84,8 @@ def check_inside(granted):
     denied("map", 8041)
     denied("map", 8040)
     denied("service", 8041)
+    service6 = socket.getaddrinfo("service", 8041, socket.AF_INET6, socket.SOCK_STREAM)[0][4][0]
+    denied(service6, 8041)
     (connect if granted else denied)("service", 8040)
     # The same hostname yields a different address for its next connection.
     # Both answers come from the disposable bridge.
@@ -251,29 +253,35 @@ class EgressPacketTests(unittest.TestCase):
                     "-c",
                     "import socket,time\nfor _ in range(50):\n try:\n  socket.create_connection(('localhost',8040),1).close();break\n except OSError: time.sleep(.1)\nelse: raise RuntimeError('listener unavailable')",
                 )
-                if alias == "service":
-                    service_ip = docker(
+                if alias in ("allowed", "service"):
+                    peer_ip = docker(
                         "inspect",
                         "--format",
                         "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
                         peer,
                     )
-                    service_ip6 = docker(
-                        "inspect",
-                        "--format",
-                        "{{range .NetworkSettings.Networks}}{{.GlobalIPv6Address}}{{end}}",
-                        peer,
-                    )
+                    if alias == "allowed":
+                        peer_ip6 = docker(
+                            "inspect",
+                            "--format",
+                            "{{range .NetworkSettings.Networks}}{{.GlobalIPv6Address}}{{end}}",
+                            peer,
+                        )
+                        allowed_ip, allowed_ip6 = peer_ip, peer_ip6
+                    else:
+                        service_ip = peer_ip
             grant = work / "grant.json"
-            grant.write_text(
-                json.dumps(
-                    {
-                        "job_id": "fixture-job",
-                        "destinations": [{"address": service_ip, "protocol": "tcp", "port": 8040}],
-                    }
-                )
-            )
             for granted in (False, True):
+                destinations = [
+                    {"address": allowed_ip, "protocol": "tcp", "port": 8040},
+                    {"address": allowed_ip6, "protocol": "tcp", "port": 8041},
+                    {"address": allowed_ip, "protocol": "udp", "port": 8040},
+                ]
+                if granted:
+                    destinations.append({"address": service_ip, "protocol": "tcp", "port": 8040})
+                grant.write_text(
+                    json.dumps({"job_id": "fixture-job", "destinations": destinations})
+                )
                 docker(
                     "run",
                     "--rm",
@@ -292,14 +300,15 @@ class EgressPacketTests(unittest.TestCase):
                     "-e",
                     "VARDRMAP_URL=https://map:8443",
                     "-e",
+                    "VARDRRUNNER_ALLOW_PRIVATE_TARGETS=1",
+                    "-e",
                     "REQUESTS_CA_BUNDLE=/trust.crt",
                     "-e",
                     "VARDRRUNNER_INFRA_NETWORKS=192.0.2.254",
-                    "-e",
-                    f"VARDRRUNNER_PROTECTED_NETWORKS={service_ip},{service_ip6}",
                     "-v",
                     f"{work / 'server.crt'}:/trust.crt:ro",
-                    *(["-v", f"{grant}:/run/vardr-egress/grant.json:ro"] if granted else []),
+                    "-v",
+                    f"{grant}:/run/vardr-egress/grant.json:ro",
                     image,
                     "-I",
                     "/test.py",

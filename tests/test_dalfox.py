@@ -238,10 +238,53 @@ def test_an_unexpected_exit_code_from_run_dalfox_is_refused(monkeypatch, tmp_pat
         _execute(tmp_path)
 
 
-def test_non_object_entries_in_findings_are_not_counted(monkeypatch, tmp_path):
-    """Garbage entries must not turn a clean scan into 'findings reported'."""
+def test_non_object_entries_in_findings_cannot_mark_scan_clean(monkeypatch, tmp_path):
+    """Advertised but unusable findings make the outcome unknown."""
     _fake_dalfox(monkeypatch, exit_code=0, report={"findings": ["x", 3, None], "meta": {}})
-    assert _execute(tmp_path) == tmp_path / "dalfox.json"
+    with pytest.raises(runner.ToolError, match="unknown"):
+        _execute(tmp_path)
+
+
+def test_large_report_counts_findings_without_whole_file_read(monkeypatch, tmp_path):
+    from vardrrunner import resources
+
+    monkeypatch.setattr(
+        resources,
+        "read_report",
+        lambda path: (_ for _ in ()).throw(AssertionError("whole report read")),
+    )
+    output = tmp_path / "dalfox.json"
+    with output.open("w") as report:
+        report.write('{"findings":[')
+        for index in range(5000):
+            if index:
+                report.write(",")
+            report.write(json.dumps({"type": "V", "url": f"https://a.test/{index}"}))
+        report.write('],"meta":{"incomplete":true}}')
+    assert handlers._read_dalfox_findings(output) == 5000
+    assert handlers._dalfox_incomplete(output) is True
+
+
+def test_invalid_utf8_report_cannot_count_as_clean(tmp_path):
+    output = tmp_path / "dalfox.json"
+    output.write_bytes(b'{"findings":[],"meta":"\xff"}')
+    with pytest.raises(runner.ToolError, match="unknown"):
+        handlers._read_dalfox_findings(output)
+
+
+def test_advertised_unusable_finding_is_unknown(tmp_path):
+    output = tmp_path / "dalfox.json"
+    output.write_text('{"findings":[null]}')
+    with pytest.raises(runner.ToolError, match="unknown"):
+        handlers._read_dalfox_findings(output)
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity", "1e999"])
+def test_dalfox_report_rejects_nonfinite_numbers(tmp_path, constant):
+    output = tmp_path / "dalfox.json"
+    output.write_text('{"findings":[],"meta":' + constant + "}")
+    with pytest.raises(runner.ToolError, match="unknown"):
+        handlers._read_dalfox_findings(output)
 
 
 def test_execute_passes_the_configured_load_controls(monkeypatch, tmp_path):
