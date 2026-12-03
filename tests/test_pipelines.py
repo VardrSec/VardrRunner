@@ -15,9 +15,7 @@ def _fake_tool(*args, **kwargs):
     if output.name == "httpx.jsonl":
         output.write_text('{"url":"https://app.example.com"}\n')
     elif output.name == "nuclei.jsonl":
-        output.write_text(
-            '{"template-id":"fixture","matched-at":"https://app.example.com"}\n'
-        )
+        output.write_text('{"template-id":"fixture","matched-at":"https://app.example.com"}\n')
     else:
         output.write_text("data\n")
     return 0
