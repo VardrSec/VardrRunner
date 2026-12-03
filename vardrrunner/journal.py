@@ -511,6 +511,31 @@ class Journal:
             raise JournalError(f"run {run_id} disappeared after transition")
         return record
 
+    def mark_claim_token_required(self, run_id: str) -> RunRecord:
+        """Persist only the need for a claim capability, never its bearer value."""
+        with self._connection() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute(
+                "SELECT phase, command_profile FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if row is None or row["phase"] != Phase.CLAIMING.value:
+                raise JournalError("claim capability marker requires a claiming run")
+            try:
+                profile = json.loads(row["command_profile"])
+            except (TypeError, ValueError) as exc:
+                raise JournalError("journal contains invalid command profile") from exc
+            if not isinstance(profile, dict):
+                raise JournalError("journal contains invalid command profile")
+            profile["claim_token_required"] = True
+            con.execute(
+                "UPDATE runs SET command_profile = ?, updated_at = ? WHERE run_id = ?",
+                (json.dumps(profile, sort_keys=True), utc_now(), run_id),
+            )
+        record = self.get(run_id)
+        if record is None:  # pragma: no cover - transaction invariant
+            raise JournalError(f"run {run_id} disappeared after claim marker")
+        return record
+
     def finish(
         self,
         run_id: str,

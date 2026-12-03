@@ -243,9 +243,8 @@ def test_vardrgate_upload_posts_result_to_job(tmp_path):
 
     summary = handlers.VardrGateHandler().upload(client, "p", result, job_id="job_abc")
 
-    client.post.assert_called_once()
-    path_arg = client.post.call_args[0][0]
-    assert path_arg == "/jobs/job_abc/upload"
+    client.upload_job_result.assert_called_once()
+    assert client.upload_job_result.call_args.args[0] == "job_abc"
     assert "2 finding(s)" in summary
 
 
@@ -256,7 +255,7 @@ def test_vardrgate_upload_without_job_id_skips_post(tmp_path):
 
     summary = handlers.VardrGateHandler().upload(client, "p", result)
 
-    client.post.assert_not_called()
+    client.upload_job_result.assert_not_called()
     assert "0 finding(s)" in summary
 
 

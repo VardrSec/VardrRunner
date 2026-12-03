@@ -2,12 +2,15 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+import requests
+
 from vardrrunner import errors
 from vardrrunner.journal import Journal, Phase
 from vardrrunner.recovery import process_alive, reconcile
 
 
-def _run_at(store: Journal, phase: Phase, run_dir=None, tool="httpx"):
+def _run_at(store: Journal, phase: Phase, run_dir=None, tool="httpx", token_required=False):
     record = store.begin(
         job_id=f"job-{phase.value}",
         backend_url="https://api.example.com",
@@ -25,6 +28,8 @@ def _run_at(store: Journal, phase: Phase, run_dir=None, tool="httpx"):
     if phase == Phase.TARGETS_RESOLVED:
         return record
     record = store.transition(record.run_id, Phase.CLAIMING)
+    if token_required:
+        record = store.mark_claim_token_required(record.run_id)
     if phase == Phase.CLAIMING:
         return record
     record = store.transition(record.run_id, Phase.CLAIMED)
@@ -101,6 +106,84 @@ def test_completed_artifact_is_uploaded_and_finalized(tmp_path):
     client.import_file.assert_called_once()
     client.complete_job.assert_called_once_with(record.job_id, "done")
     assert (run_dir / "manifest.json").exists()
+
+
+@pytest.mark.parametrize(
+    "phase",
+    [
+        Phase.CLAIMING,
+        Phase.CLAIMED,
+        Phase.EXECUTING,
+        Phase.ARTIFACT_READY,
+        Phase.UPLOADING,
+        Phase.FINALIZING,
+    ],
+)
+def test_claim_bound_run_requires_operator_after_crash(tmp_path, phase):
+    store = Journal(tmp_path / "journal.sqlite3")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    record = _run_at(store, phase, run_dir, token_required=True)
+    assert record.command_profile["claim_token_required"] is True
+    client = MagicMock()
+    with patch("vardrrunner.recovery.process_alive", return_value=False):
+        result = reconcile(store, client, "https://api.example.com")
+    assert result.failed == 1
+    client.import_file.assert_not_called()
+    client.complete_job.assert_not_called()
+    final = store.get(record.run_id)
+    assert final.phase == Phase.INTERRUPTED
+    assert final.status == "operator_action_required"
+    assert "operator must resolve" in final.failure_reason
+    assert final.failure_category == errors.FailureCategory.UPLOAD_FAILED.value
+
+
+@pytest.mark.parametrize("phase", [Phase.CLAIMING, Phase.ARTIFACT_READY, Phase.FINALIZING])
+def test_token_refusal_closes_unmarked_crash_window(tmp_path, phase):
+    store = Journal(tmp_path / "journal.sqlite3")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    record = _run_at(store, phase, run_dir)
+    client = MagicMock()
+    refused = errors.StopWorkError(
+        "Valid job claim token required", reason="job_claim_token_required"
+    )
+    client.complete_job.side_effect = refused
+    client.import_file.side_effect = refused
+    result = reconcile(store, client, "https://api.example.com")
+    assert result.failed == 1
+    final = store.get(record.run_id)
+    assert final.phase == Phase.INTERRUPTED
+    assert final.status == "operator_action_required"
+    assert "operator must resolve" in final.failure_reason
+
+
+@pytest.mark.parametrize(
+    "reason,closed",
+    [
+        ("job_claim_token_required", True),
+        ("stop_work_active", False),
+    ],
+)
+def test_import_http_403_requires_exact_claim_reason(tmp_path, reason, closed):
+    store = Journal(tmp_path / "journal.sqlite3")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    record = _run_at(store, Phase.ARTIFACT_READY, run_dir)
+    response = requests.Response()
+    response.status_code = 403
+    response._content = ('{"detail":{"reason":"' + reason + '","message":"denied"}}').encode()
+    client = MagicMock()
+    client.import_file.side_effect = requests.HTTPError("HTTP 403", response=response)
+    result = reconcile(store, client, "https://api.example.com")
+    final = store.get(record.run_id)
+    if closed:
+        assert result.failed == 1
+        assert final.status == "operator_action_required"
+        assert final.phase == Phase.INTERRUPTED
+    else:
+        assert result.deferred == 1
+        assert final.phase == Phase.UPLOADING
 
 
 def test_unknown_upload_outcome_is_never_replayed(tmp_path):

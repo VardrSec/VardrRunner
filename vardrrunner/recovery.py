@@ -11,6 +11,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+import requests
 from rich.console import Console
 
 from vardrrunner import api, errors, handlers, redaction, resources
@@ -79,6 +80,37 @@ def _artifact_for(record: RunRecord) -> Path | None:
         return None
 
 
+def _claim_token_refused(exc: Exception) -> bool:
+    if isinstance(exc, errors.RunnerError):
+        return exc.reason == "job_claim_token_required"
+    if not isinstance(exc, requests.HTTPError):
+        return False
+    response = exc.response
+    if response is None or response.status_code != 403:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    detail = body.get("detail") if isinstance(body, dict) else None
+    return isinstance(detail, dict) and detail.get("reason") == "job_claim_token_required"
+
+
+def _operator_action_required(store: Journal, record: RunRecord) -> str:
+    reason = (
+        "claim upload capability lost after runner interruption; "
+        "operator must resolve the running job in Map"
+    )
+    store.finish(
+        record.run_id,
+        Phase.INTERRUPTED,
+        status="operator_action_required",
+        failure_category=errors.FailureCategory.UPLOAD_FAILED.value,
+        failure_reason=reason,
+    )
+    return reason
+
+
 def _fail_claimed(
     store: Journal,
     client: api.VardrMapClient,
@@ -90,6 +122,9 @@ def _fail_claimed(
     try:
         client.complete_job(record.job_id, "failed", error=safe)
     except Exception as exc:
+        if _claim_token_refused(exc):
+            _operator_action_required(store, record)
+            return True
         store.transition(
             record.run_id,
             record.phase,
@@ -138,6 +173,9 @@ def _resume_artifact(
         handler.upload(client, current.engagement_id, artifact, job_id=current.job_id)
         completion_error = handler.completion_error(artifact)
     except Exception as exc:
+        if _claim_token_refused(exc):
+            _operator_action_required(store, current)
+            return True
         # The request may have reached the backend. Keep the ambiguous UPLOADING
         # phase so the next pass refuses to duplicate it.
         store.transition(
@@ -166,6 +204,9 @@ def _resume_artifact(
     try:
         client.complete_job(current.job_id, "done")
     except Exception as exc:
+        if _claim_token_refused(exc):
+            _operator_action_required(store, current)
+            return True
         store.transition(
             current.run_id,
             Phase.FINALIZING,
@@ -197,6 +238,17 @@ def reconcile(
             continue
         if record.backend_url != expected_backend:
             counts["foreign"] += 1
+            continue
+        if record.command_profile.get("claim_token_required") is True:
+            if record.phase == Phase.EXECUTING and process_alive(record.pid):
+                counts["deferred"] += 1
+                continue
+            # The bearer lived only in the previous process. Scanner tools
+            # share our UID, so persisting it beside artifacts is unsafe.
+            reason = _operator_action_required(store, record)
+            if console:
+                console.print(f"[yellow]Job {record.job_id}: {reason}.[/yellow]")
+            counts["failed"] += 1
             continue
         try:
             managed = record.command_profile.get(
@@ -261,6 +313,12 @@ def reconcile(
             try:
                 client.complete_job(record.job_id, "done")
             except Exception as exc:
+                if _claim_token_refused(exc):
+                    reason = _operator_action_required(store, record)
+                    if console:
+                        console.print(f"[yellow]Job {record.job_id}: {reason}.[/yellow]")
+                    counts["failed"] += 1
+                    continue
                 store.transition(
                     record.run_id,
                     Phase.FINALIZING,

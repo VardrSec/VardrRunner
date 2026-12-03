@@ -1207,6 +1207,16 @@ requires this enforcement backend. See the
 (`POST /jobs/{id}/claim`), resolves targets, executes, and reports lifecycle events.
 It does not leave a worker running or poll for future jobs.
 
+Deploy a Runner with claim-bound upload support before enabling Map's matching
+import enforcement. New Map versions return an upload capability at claim time;
+Runner holds it only in memory and sends it on that job's import, service,
+Gate-result and completion requests. It also claims jobs with no resolved
+targets before marking them done. After a crash, Runner closes a claim-bound
+artifact locally without replay and asks an operator to cancel the still-running
+Map job because the capability is intentionally absent from the journal.
+Older Map versions do not issue the capability, so this Runner temporarily
+retains the earlier upload behavior until Map is upgraded.
+
 Before claim, the runner validates the job schema, target shape/count, and free-disk
 reserve. It enforces the artifact byte ceiling before parsing tool reports and before
 upload. Line-based readers accept up to 100,000 physical lines and 2 MiB per line,

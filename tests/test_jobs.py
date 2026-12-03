@@ -223,6 +223,35 @@ def test_run_jobs_executes_httpx_job(installed_queue_guard, tmp_path):
     client.complete_job.assert_called_once_with("job-001", "done")
 
 
+def test_claim_capability_is_used_for_one_job_upload(installed_queue_guard, tmp_path):
+    (tmp_path / "httpx.jsonl").write_text('{"url":"https://example.com"}\n')
+    client = MagicMock()
+    client.pending_jobs.return_value = [
+        {
+            "id": "job-token",
+            "engagement_id": "prog-1",
+            "tool_type": "httpx",
+            "target_source": "scope",
+            "config": {},
+        }
+    ]
+    client.scope.return_value = {"in": [{"value": "app.example.com"}], "out": []}
+    client.claim_job.return_value = {"upload_token": "a" * 43}
+    client.import_file.return_value = {"import_record": {"imported_count": 1}}
+    with (
+        patch("vardrrunner.commands.jobs.config.require_auth", return_value=("http://api", "key")),
+        patch("vardrrunner.commands.jobs.api.VardrMapClient", return_value=client),
+        patch("vardrrunner.commands.jobs.runner.tool_available", return_value=True),
+        patch("vardrrunner.commands.jobs._make_run_dir", return_value=tmp_path),
+        patch("vardrrunner.commands.jobs.runner.run_httpx", return_value=0),
+    ):
+        jobs_cmd.run_jobs(yes=True)
+    client.bind_job_upload_token.assert_called_once_with("job-token", "a" * 43)
+    client.clear_job_upload_token.assert_called_once_with("job-token")
+    client.import_file.assert_called_once()
+    client.complete_job.assert_called_once_with("job-token", "done")
+
+
 def test_run_jobs_marks_failed_on_tool_timeout(installed_queue_guard, tmp_path):
     """A hung tool must mark the job failed, not freeze the runner."""
     from vardrrunner.runner import ToolTimeout
@@ -336,6 +365,7 @@ def test_run_jobs_subfinder_no_wildcards_marks_done(installed_queue_guard):
         "in": [{"value": "app.example.com", "kind": "domain"}],
         "out": [],
     }
+    client.claim_job.return_value = {"upload_token": "a" * 43}
 
     with (
         patch("vardrrunner.commands.jobs.config.require_auth", return_value=("http://api", "key")),
@@ -344,8 +374,34 @@ def test_run_jobs_subfinder_no_wildcards_marks_done(installed_queue_guard):
     ):
         jobs_cmd.run_jobs(yes=True)
 
-    client.claim_job.assert_not_called()
+    client.claim_job.assert_called_once_with("job-004")
+    client.bind_job_upload_token.assert_called_once_with("job-004", "a" * 43)
     client.complete_job.assert_called_once_with("job-004", "done")
+    client.clear_job_upload_token.assert_called_once_with("job-004")
+
+
+def test_malformed_claim_capability_never_completes_job(installed_queue_guard):
+    client = MagicMock()
+    client.pending_jobs.return_value = [
+        {
+            "id": "job-bad-token",
+            "engagement_id": "prog-1",
+            "tool_type": "subfinder",
+            "target_source": "scope",
+            "config": {},
+        }
+    ]
+    client.scope.return_value = {"in": [], "out": []}
+    client.claim_job.return_value = {"upload_token": "bad\nheader"}
+    with (
+        patch("vardrrunner.commands.jobs.config.require_auth", return_value=("http://api", "key")),
+        patch("vardrrunner.commands.jobs.api.VardrMapClient", return_value=client),
+        patch("vardrrunner.commands.jobs.runner.tool_available", return_value=True),
+    ):
+        jobs_cmd.run_jobs(yes=True)
+    client.claim_job.assert_called_once_with("job-bad-token")
+    client.bind_job_upload_token.assert_not_called()
+    client.complete_job.assert_not_called()
 
 
 def test_run_jobs_missing_tool_marks_failed(installed_queue_guard):
