@@ -66,17 +66,31 @@ FILE_IMPORTERS = [
 
 
 @pytest.mark.parametrize("handler_cls, backend_tool", FILE_IMPORTERS)
-def test_file_imports_carry_the_job_id(handler_cls, backend_tool):
+def test_file_imports_carry_the_job_id(tmp_path, handler_cls, backend_tool):
     client = _mock_client()
-    handler_cls().upload(client, "eng", Path("out.jsonl"), job_id=JOB)
-    client.import_file.assert_called_once_with("eng", backend_tool, "out.jsonl", job_id=JOB)
+    output = tmp_path / "out.jsonl"
+    item = (
+        {"template-id": "test-template", "matched-at": "https://a.test"}
+        if backend_tool == "nuclei"
+        else {"url": "https://a.test"}
+    )
+    output.write_text(json.dumps(item) + "\n")
+    handler_cls().upload(client, "eng", output, job_id=JOB)
+    client.import_file.assert_called_once_with("eng", backend_tool, str(output), job_id=JOB)
 
 
 @pytest.mark.parametrize("handler_cls, backend_tool", FILE_IMPORTERS)
-def test_file_imports_without_a_job_send_no_job_id(handler_cls, backend_tool):
+def test_file_imports_without_a_job_send_no_job_id(tmp_path, handler_cls, backend_tool):
     client = _mock_client()
-    handler_cls().upload(client, "eng", Path("out.jsonl"))
-    client.import_file.assert_called_once_with("eng", backend_tool, "out.jsonl")
+    output = tmp_path / "out.jsonl"
+    item = (
+        {"template-id": "test-template", "matched-at": "https://a.test"}
+        if backend_tool == "nuclei"
+        else {"url": "https://a.test"}
+    )
+    output.write_text(json.dumps(item) + "\n")
+    handler_cls().upload(client, "eng", output)
+    client.import_file.assert_called_once_with("eng", backend_tool, str(output))
 
 
 # ── handlers that post services ──────────────────────────────────────────────

@@ -1,12 +1,14 @@
 """Unit tests for the tool handlers and registry."""
 
+import copy
 import dataclasses
+import hashlib
 import json
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from vardrrunner import configs, handlers
+from vardrrunner import configs, handlers, runner
 
 
 def test_registry_covers_all_tools():
@@ -167,6 +169,69 @@ def test_vardrgate_execute_writes_result(tmp_path):
         json.dumps(_vardrgate_cfg().test_case, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     assert json.loads(out.read_text(encoding="utf-8"))["case_hash"] == expected
+
+
+def test_managed_gate_passes_unresolved_case_snapshot_and_refuses_hash_drift(tmp_path):
+    case = {
+        "id": "reviewed-case",
+        "identities": [
+            {"id": "owner", "credential": {"type": "bearer", "value_env": "OWNER_TOKEN"}}
+        ],
+        "request": {"method": "GET", "url": "https://api.example.com/objects/1"},
+    }
+    cfg = configs.VardrGateConfig.from_dict({"test_case": case, "execution": {}})
+    snapshot = json.dumps(
+        case, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+    )
+    case_hash = hashlib.sha256(snapshot.encode("utf-8")).hexdigest()
+    resolved = copy.deepcopy(case)
+    resolved["identities"][0]["credential"] = {"type": "bearer", "value": "private-token"}
+    captured = {}
+
+    def fake_run(job, out, **_kwargs):
+        captured.update(job)
+        out.write_text('{"test_case_id":"reviewed-case","findings":[]}')
+        return 0
+
+    with (
+        patch("vardrrunner.handlers._resolve_identity_secrets", return_value=resolved),
+        patch("vardrrunner.runner.run_vardrgate", side_effect=fake_run),
+    ):
+        handlers.VardrGateHandler().execute(
+            [], tmp_path, cfg, request_guard={"case_hash": case_hash}
+        )
+    assert captured["config"]["case_snapshot_json"] == snapshot
+    assert "private-token" not in snapshot
+    assert captured["config"]["test_case"] == resolved
+
+    with (
+        patch("vardrrunner.handlers._resolve_identity_secrets") as resolve,
+        patch("vardrrunner.runner.run_vardrgate") as run,
+        pytest.raises(runner.ToolError, match="case changed"),
+    ):
+        handlers.VardrGateHandler().execute(
+            [], tmp_path, cfg, request_guard={"case_hash": "0" * 64}
+        )
+    resolve.assert_not_called()
+    run.assert_not_called()
+
+    empty = copy.deepcopy(case)
+    empty["identities"][0]["credential"]["value_env"] = ""
+    empty_snapshot = json.dumps(empty, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    empty_hash = hashlib.sha256(empty_snapshot.encode("utf-8")).hexdigest()
+    with (
+        patch("vardrrunner.handlers._resolve_identity_secrets") as resolve,
+        patch("vardrrunner.runner.run_vardrgate") as run,
+        pytest.raises(runner.ToolError, match="credential reference is empty"),
+    ):
+        handlers.VardrGateHandler().execute(
+            [],
+            tmp_path,
+            configs.VardrGateConfig.from_dict({"test_case": empty}),
+            request_guard={"case_hash": empty_hash},
+        )
+    resolve.assert_not_called()
+    run.assert_not_called()
 
 
 def test_vardrgate_upload_posts_result_to_job(tmp_path):
@@ -378,7 +443,9 @@ def test_vardrgate_execute_resolves_env_secret(monkeypatch, tmp_path, approve_ga
 def test_httpx_upload_summary(tmp_path):
     client = MagicMock()
     client.import_file.return_value = {"import_record": {"imported_count": 3}}
-    summary = handlers.HttpxHandler().upload(client, "p", tmp_path / "httpx.jsonl")
+    output = tmp_path / "httpx.jsonl"
+    output.write_text('{"url":"https://a.test"}\n')
+    summary = handlers.HttpxHandler().upload(client, "p", output)
     client.import_file.assert_called_once()
     assert "3" in summary
 
@@ -419,6 +486,24 @@ def test_naabu_upload_no_ports_skips_create(tmp_path):
         summary = handlers.NaabuHandler().upload(client, "p", tmp_path / "naabu.json")
     assert "no open ports" in summary
     client.create_services.assert_not_called()
+
+
+def test_naabu_upload_missing_report_fails_unknown(tmp_path):
+    client = MagicMock()
+    with pytest.raises(runner.ToolError, match="unknown"):
+        handlers.NaabuHandler().upload(client, "p", tmp_path / "missing.jsonl")
+    client.create_services.assert_not_called()
+
+
+@pytest.mark.parametrize("handler", [handlers.HttpxHandler(), handlers.NucleiHandler()])
+@pytest.mark.parametrize("raw", [b"not-json\n", b"\xff\n", b'{"value":NaN}\n', b"{}\n"])
+def test_direct_tool_jsonl_upload_refuses_malformed_report(tmp_path, handler, raw):
+    output = tmp_path / "tool.jsonl"
+    output.write_bytes(raw)
+    client = MagicMock()
+    with pytest.raises(runner.ToolError, match="unknown"):
+        handler.upload(client, "p", output)
+    client.import_file.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

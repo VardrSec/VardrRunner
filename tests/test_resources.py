@@ -76,7 +76,7 @@ def test_artifact_limit(tmp_path):
 @pytest.mark.parametrize(
     "parse",
     [
-        handlers._ffuf_records,
+        lambda path: list(handlers._ffuf_records(path)),
         handlers._read_dalfox_findings,
         handlers.VardrGateHandler().completion_error,
         lambda path: list(runner.iter_jsonl_objects(path)),
@@ -128,3 +128,25 @@ def test_readers_reject_growth_after_size_check(tmp_path):
             resources.read_report(report)
         with pytest.raises(resources.ResourceLimitError, match="artifact exceeds"):
             list(resources.report_lines(report))
+
+
+def test_line_reader_rejects_truncation_after_size_check(tmp_path):
+    report = tmp_path / "report.jsonl"
+    report.write_bytes(b"{}\n")
+    with patch("os.fstat", return_value=SimpleNamespace(st_size=4)):
+        with pytest.raises(resources.ResourceLimitError, match="size changed"):
+            list(runner.iter_jsonl_objects(report))
+
+
+def test_streaming_reader_uses_bounded_reads_and_rejects_size_drift(tmp_path):
+    report = tmp_path / "report"
+    report.write_bytes(b"abc")
+    with resources.report_stream(report) as stream:
+        assert stream.read(10_000_000) == b"abc"
+        assert stream.read(1) == b""
+    with (
+        patch("os.fstat", return_value=SimpleNamespace(st_size=2)),
+        pytest.raises(resources.ResourceLimitError, match="size changed"),
+    ):
+        with resources.report_stream(report) as stream:
+            stream.read(10)

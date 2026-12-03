@@ -18,6 +18,16 @@ from vardrrunner import egress_rules
 GRANT_FILE = Path("/run/vardr-egress/grant.json")
 RUNNER_ID = 10001
 MANAGEMENT_GID = 10002
+# Full queued jobs need an exact per-job grant before reaching private networks.
+# Keep this in the queue bootstrap so standalone and Mapless policy is unchanged.
+DEFAULT_PROTECTED_NETWORKS = (
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+    "198.18.0.0/15",
+    "fc00::/7",
+)
 
 
 def _optional_file(path: Path) -> bytes | None:
@@ -73,7 +83,7 @@ def firewall(grants: list[tuple[str, str, int]]) -> str:
         raise ValueError("The Full queue requires an HTTPS Map origin")
     map_addresses = _addresses(url.hostname)
     infrastructure = os.environ["VARDRRUNNER_INFRA_NETWORKS"].split(",")
-    protected = [
+    protected = list(DEFAULT_PROTECTED_NETWORKS) + [
         value for value in os.environ.get("VARDRRUNNER_PROTECTED_NETWORKS", "").split(",") if value
     ]
     addresses = subprocess.run(

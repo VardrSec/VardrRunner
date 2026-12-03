@@ -31,7 +31,7 @@ def test_firewall_collects_namespace_addresses(monkeypatch):
     monkeypatch.setattr(bootstrap.egress_rules, "ruleset", ruleset)
     assert bootstrap.firewall([]) == "fixture rules"
     ruleset.assert_called_once_with(
-        ["198.51.100.0/24"],
+        [*bootstrap.DEFAULT_PROTECTED_NETWORKS, "198.51.100.0/24"],
         [],
         ["192.0.2.2"],
         8443,

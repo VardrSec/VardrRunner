@@ -149,16 +149,14 @@ def test_katana_execute_keeps_metadata_and_drops_bodies(tmp_path):
     assert "login</body>" not in out.read_text()
 
 
-def test_katana_execute_skips_junk_and_duplicates(tmp_path):
+def test_katana_execute_skips_unusable_objects_and_duplicates(tmp_path):
     lowercase = json.loads(json.dumps(KATANA_LINE))
     lowercase["request"]["endpoint"] = "http://t.test/other"
     lowercase["response"]["headers"] = {"content-type": "application/json"}
     lines = [
         json.dumps(KATANA_LINE),
         json.dumps(KATANA_LINE),  # duplicate
-        "not json",
         "",
-        json.dumps(["a", "list"]),
         json.dumps({"request": {"method": "GET"}}),  # no endpoint
         json.dumps({"request": "bad", "response": "bad"}),
         json.dumps(lowercase),
@@ -187,12 +185,24 @@ def test_katana_record_tolerates_odd_types():
 
 
 def test_katana_execute_no_results(tmp_path):
-    assert _katana_execute(tmp_path, ["not json"]) is None
+    assert _katana_execute(tmp_path, [""]) is None
 
 
 def test_katana_execute_missing_output_file(tmp_path):
     with patch("vardrrunner.runner.run_katana"):
-        assert handlers.KatanaHandler().execute(["x"], tmp_path, configs.KatanaConfig()) is None
+        with pytest.raises(runner.ToolError, match="unknown"):
+            handlers.KatanaHandler().execute(["x"], tmp_path, configs.KatanaConfig())
+
+
+@pytest.mark.parametrize("line", ["not json", "NaN", '["not", "an", "object"]'])
+def test_katana_rejects_malformed_jsonl(tmp_path, line):
+    with pytest.raises(runner.ToolError, match="unknown"):
+        _katana_execute(tmp_path, [line])
+
+
+def test_katana_rejects_all_unusable_objects(tmp_path):
+    with pytest.raises(runner.ToolError, match="unknown"):
+        _katana_execute(tmp_path, [json.dumps({"request": {"method": "GET"}})])
 
 
 def test_katana_upload_label_and_handoff(tmp_path):
@@ -232,7 +242,6 @@ def test_gau_execute_dedupes_and_labels_source(tmp_path):
         json.dumps({"url": "https://a.test/x"}),
         json.dumps({"url": ""}),
         json.dumps({"other": 1}),
-        "garbage",
         json.dumps({"url": "https://a.test/y?id=1"}),
     ]
     out = _gau_execute(tmp_path, lines)
@@ -243,7 +252,33 @@ def test_gau_execute_dedupes_and_labels_source(tmp_path):
 
 
 def test_gau_execute_no_results(tmp_path):
-    assert _gau_execute(tmp_path, ["garbage"]) is None
+    assert _gau_execute(tmp_path, [""]) is None
+
+
+@pytest.mark.parametrize("line", ["garbage", "Infinity", "null"])
+def test_gau_rejects_malformed_jsonl(tmp_path, line):
+    with pytest.raises(runner.ToolError, match="unknown"):
+        _gau_execute(tmp_path, [line])
+
+
+def test_gau_rejects_all_unusable_objects(tmp_path):
+    with pytest.raises(runner.ToolError, match="unknown"):
+        _gau_execute(tmp_path, [json.dumps({"other": 1})])
+
+
+@pytest.mark.parametrize(
+    "tool,handler,config",
+    [
+        ("katana", handlers.KatanaHandler(), configs.KatanaConfig()),
+        ("gau", handlers.GauHandler(), configs.GauConfig()),
+    ],
+)
+def test_tool_jsonl_rejects_invalid_utf8(monkeypatch, tmp_path, tool, handler, config):
+    monkeypatch.setattr(
+        runner, f"run_{tool}", lambda targets, output, **kwargs: output.write_bytes(b"\xff\n")
+    )
+    with pytest.raises(runner.ToolError, match="unknown"):
+        handler.execute(["a.test"], tmp_path, config)
 
 
 def test_gau_resolves_wildcard_domains_only():
@@ -437,12 +472,21 @@ def test_pieces_are_removed_when_an_upload_fails(tmp_path):
 
 def test_oversized_line_cannot_trigger_partial_upload(tmp_path):
     out = tmp_path / "gau_import.jsonl"
-    out.write_bytes(b"{}\n{}\n{}\n" + b"x" * 20)
+    out.write_bytes(b"{}\n{}\n{}\n" + json.dumps({"url": "x" * 20}).encode() + b"\n")
     client, _ = _recording_client()
     with pytest.raises(resources.ResourceLimitError, match="upload chunk"):
         handlers._upload_jsonl_in_chunks(client, "eng", "gau", out, max_bytes=6)
     client.import_file.assert_not_called()
     assert list(tmp_path.iterdir()) == [out]
+
+
+def test_malformed_tail_cannot_trigger_partial_upload(tmp_path):
+    out = tmp_path / "gau_import.jsonl"
+    out.write_bytes(b'{"url":"https://a.test"}\n' * 20 + b"broken\n")
+    client, _ = _recording_client()
+    with pytest.raises(runner.ToolError, match="unknown"):
+        handlers._upload_jsonl_in_chunks(client, "eng", "gau", out, max_bytes=120)
+    client.import_file.assert_not_called()
 
 
 def test_chunking_tolerates_blank_lines_missing_newline_and_odd_counts(tmp_path):

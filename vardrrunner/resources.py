@@ -31,6 +31,8 @@ class RunnerLimits:
 DEFAULT_LIMITS = RunnerLimits()
 MAX_REPORT_LINE_BYTES = 2 * 1024**2
 MAX_REPORT_LINES = 100_000
+MAX_JSON_DEPTH = 128
+MAX_JSON_VALUE_CHARS = 2 * 1024**2
 _REPORT_LIMIT: ContextVar[int | None] = ContextVar("report_limit", default=None)
 
 
@@ -117,14 +119,48 @@ def read_report(path: Path) -> bytes:
         return data
 
 
+class _BoundedReportReader:
+    """Give streaming parsers small reads and enforce the opened file's size."""
+
+    def __init__(self, stream, expected_size: int):
+        self.stream = stream
+        self.expected_size = expected_size
+        self.consumed = 0
+
+    def read(self, size: int = -1) -> bytes:
+        # A parser must never turn a large requested read into a large allocation.
+        data = self.stream.read(min(size if size >= 0 else 64 * 1024, 64 * 1024))
+        self.consumed += len(data)
+        if self.consumed > self.expected_size:
+            raise ResourceLimitError("report size changed while being read")
+        return data
+
+
+@contextmanager
+def report_stream(path: Path) -> Iterator[_BoundedReportReader]:
+    """Open a capped report for incremental parsing, detecting growth and truncation."""
+    maximum = report_byte_limit()
+    with path.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        _check_size(size, maximum)
+        reader = _BoundedReportReader(stream, size)
+        yield reader
+        if reader.consumed != size or stream.read(1):
+            raise ResourceLimitError("report size changed while being read")
+
+
 def report_lines(path: Path, maximum_bytes: int | None = None) -> Iterator[bytes]:
     """Yield bounded binary lines, counting every byte and physical line."""
     remaining = report_byte_limit() if maximum_bytes is None else maximum_bytes
     with path.open("rb") as stream:
-        _check_size(os.fstat(stream.fileno()).st_size, remaining)
+        expected_size = os.fstat(stream.fileno()).st_size
+        _check_size(expected_size, remaining)
+        consumed = 0
         for number in range(1, MAX_REPORT_LINES + 2):
             line = stream.readline(min(remaining, MAX_REPORT_LINE_BYTES) + 1)
             if not line:
+                if consumed != expected_size:
+                    raise ResourceLimitError("report size changed while being read")
                 return
             if len(line) > remaining:
                 raise ResourceLimitError("artifact exceeds local limit while reading")
@@ -133,4 +169,7 @@ def report_lines(path: Path, maximum_bytes: int | None = None) -> Iterator[bytes
             if number > MAX_REPORT_LINES:
                 raise ResourceLimitError("report exceeds local line count limit")
             remaining -= len(line)
+            consumed += len(line)
+            if consumed > expected_size:
+                raise ResourceLimitError("report size changed while being read")
             yield line

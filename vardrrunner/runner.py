@@ -5,6 +5,7 @@ Commands are built as argument lists — shell=True is never used.
 
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -1121,32 +1122,64 @@ def run_vardrgate(
                 logging.error("Could not remove sensitive VardrGate job data after a failed run")
 
 
-def iter_jsonl_objects(path: Path) -> Iterator[dict]:
-    """Stream JSON objects, skipping blank, malformed, and non-object lines."""
-    for line in resources.report_lines(path):
+def _reject_json_constant(value: str):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _finite_json_float(value: str) -> float:
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError("non-finite JSON number")
+    return result
+
+
+def strict_json_decoder() -> json.JSONDecoder:
+    """JSON decoder for tool reports that refuses non-finite numbers."""
+    return json.JSONDecoder(parse_constant=_reject_json_constant, parse_float=_finite_json_float)
+
+
+def iter_jsonl_objects(path: Path, *, strict: bool = False) -> Iterator[dict]:
+    """Stream objects; tool-produced reports use strict validation, imports may skip junk."""
+    decoder = strict_json_decoder() if strict else None
+    for number, line in enumerate(resources.report_lines(path), start=1):
         if not line.strip():
             continue
         try:
-            obj = json.loads(line.decode("utf-8", errors="replace"))
+            text = line.decode("utf-8", errors="strict" if strict else "replace")
+            obj = decoder.decode(text) if decoder is not None else json.loads(text)
         except ValueError:
+            if strict:
+                raise ToolError(
+                    f"Tool report has invalid JSONL at line {number}; outcome unknown"
+                ) from None
             continue
         if isinstance(obj, dict):
             yield obj
+        elif strict:
+            raise ToolError(f"Tool report has a non-object JSONL line {number}; outcome unknown")
 
 
 def parse_naabu_json(json_path: Path) -> list[dict]:
     """Parse naabu JSON-lines output into service dicts for the services API."""
     services: list[dict] = []
+    objects = 0
     try:
-        for obj in iter_jsonl_objects(json_path):
+        for obj in iter_jsonl_objects(json_path, strict=True):
+            objects += 1
             host = obj.get("host") or obj.get("ip")
             port = obj.get("port")
-            if not host or not port:
+            if not isinstance(host, str) or not host or not port:
+                continue
+            try:
+                parsed_port = int(port)
+            except (TypeError, ValueError, OverflowError):
+                raise ToolError("naabu report has an invalid port; outcome unknown") from None
+            if not 1 <= parsed_port <= 65535:
                 continue
             services.append(
                 {
                     "host": host,
-                    "port": int(port),
+                    "port": parsed_port,
                     "protocol": obj.get("protocol", "tcp"),
                     "service_name": "",
                     "product": "",
@@ -1155,6 +1188,8 @@ def parse_naabu_json(json_path: Path) -> list[dict]:
                     "source": "naabu",
                 }
             )
-    except OSError:
-        return []
+    except OSError as exc:
+        raise ToolError("naabu left no readable report; outcome unknown") from exc
+    if objects and not services:
+        raise ToolError("naabu report has no usable service records; outcome unknown")
     return services
