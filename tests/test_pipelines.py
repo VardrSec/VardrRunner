@@ -10,9 +10,16 @@ from vardrrunner.commands import pipeline as pipeline_cmd
 
 
 def _fake_tool(*args, **kwargs):
-    """Stand-in for runner.run_*: write a non-empty output file, return success."""
+    """Stand-in for runner.run_*: write a valid report for each tool."""
     output = args[1]  # run_*(targets, output, ...)
-    output.write_text("data\n")
+    if output.name == "httpx.jsonl":
+        output.write_text('{"url":"https://app.example.com"}\n')
+    elif output.name == "nuclei.jsonl":
+        output.write_text(
+            '{"template-id":"fixture","matched-at":"https://app.example.com"}\n'
+        )
+    else:
+        output.write_text("data\n")
     return 0
 
 
