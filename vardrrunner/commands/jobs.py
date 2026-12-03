@@ -341,27 +341,20 @@ def _execute_one(
             record.run_id, Phase.TARGETS_RESOLVED, target_count=len(targets)
         )
 
-    if not targets:
-        con.print("[yellow]No targets resolved — marking job done.[/yellow]")
-        if journal_store is not None and record is not None:
-            record = journal_store.transition(record.run_id, Phase.FINALIZING)
-        _complete_done(client, job_id, "no targets resolved")
-        finish(Phase.DONE, "done")
-        return
-
-    if isinstance(tool_cfg, configs.VardrGateConfig):
+    if targets and isinstance(tool_cfg, configs.VardrGateConfig):
         for identity_id, source, name in handlers.credential_references(tool_cfg.test_case):
             con.print(
                 f"  credential {redaction.redact_rich_text(identity_id)}: approved {source} "
                 f"reference {redaction.redact_rich_text(name)}"
             )
-    _confirm(targets, tool_type, yes)
+    if targets:
+        _confirm(targets, tool_type, yes)
 
-    try:
-        resources.ensure_free_space(config.runs_dir(), limits.min_free_disk_bytes)
-    except resources.ResourceLimitError as e:
-        fail(errors.FailureCategory.RESOURCE_LIMIT, str(e))
-        return
+        try:
+            resources.ensure_free_space(config.runs_dir(), limits.min_free_disk_bytes)
+        except resources.ResourceLimitError as e:
+            fail(errors.FailureCategory.RESOURCE_LIMIT, str(e))
+            return
 
     if journal_store is not None and record is not None:
         record = journal_store.transition(record.run_id, Phase.CLAIMING)
@@ -417,8 +410,39 @@ def _execute_one(
         )
         return
 
+    try:
+        upload_token = api.claim_upload_token(claimed)
+    except ValueError:
+        reason = (
+            "backend returned an invalid claim upload capability; "
+            "operator must resolve the running job in Map"
+        )
+        con.print(f"[red]Job blocked:[/red] {reason}")
+        finish(
+            Phase.INTERRUPTED,
+            "operator_action_required",
+            errors.FailureCategory.INVALID_CONFIG,
+            reason,
+        )
+        return
+    if upload_token and journal_store is not None and record is not None:
+        record = journal_store.mark_claim_token_required(record.run_id)
+    client.bind_job_upload_token(job_id, upload_token)
+
     if journal_store is not None and record is not None:
-        record = journal_store.transition(record.run_id, Phase.CLAIMED, claimed_at=utc_now())
+        record = journal_store.transition(
+            record.run_id,
+            Phase.CLAIMED,
+            claimed_at=utc_now(),
+        )
+
+    if not targets:
+        con.print("[yellow]No targets resolved — marking job done.[/yellow]")
+        if journal_store is not None and record is not None:
+            record = journal_store.transition(record.run_id, Phase.FINALIZING)
+        _complete_done(client, job_id, "no targets resolved")
+        finish(Phase.DONE, "done")
+        return
 
     if tool_type == "vardrgate_api_test" and isinstance(claimed, dict):
         claimed_config = claimed.get("config")
@@ -712,6 +736,8 @@ def execute_pending_jobs(
                 with blocked_lock:
                     blocked.add(engagement_id)
             con.print("[yellow]Skipping this engagement's remaining jobs in this run.[/yellow]")
+        finally:
+            worker_client.clear_job_upload_token(str(job.get("id") or ""))
 
     groups: dict[str, list[dict]] = {}
     for index, job in enumerate(jobs_list):

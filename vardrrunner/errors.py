@@ -125,11 +125,10 @@ class BackendUnavailable(RunnerError):
 # Statuses the runner understands semantically. Anything else falls through to
 # BackendUnavailable (5xx) or InvalidRequestError (other 4xx).
 #
-# 403 is read as stop-work rather than generic authorization failure. That is
-# specific to the VardrMap contract, which reserves 403 for the operator's halt
-# switch and answers every other denial with 404 to avoid disclosing existence.
-# Documented in docs/architecture.md; if that contract changes, this mapping and
-# that document are what need updating.
+# An unqualified 403 is read as stop-work. Map also returns 403 with the exact
+# ``job_claim_token_required`` reason when a job-bound mutation lacks its claim
+# proof; recovery recognizes that reason separately. Cross-account denials use
+# 404 to avoid disclosing object existence.
 _STATUS_MAP: dict[int, type[RunnerError]] = {
     401: AuthError,
     403: StopWorkError,

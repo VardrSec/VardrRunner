@@ -133,6 +133,7 @@ def _mock_response(json_data, status=200, raise_error=None):
     from unittest.mock import MagicMock
 
     r = MagicMock()
+    r.status_code = status
     r.json.return_value = json_data
     if raise_error:
         r.raise_for_status.side_effect = raise_error
@@ -297,3 +298,49 @@ def test_import_file(tmp_path):
     with patch.object(c, "post", return_value={"import_record": {"imported_count": 1}}):
         result = c.import_file("p1", "httpx", str(out))
     assert result["import_record"]["imported_count"] == 1
+
+
+def test_claim_bound_upload_headers_are_scoped_and_not_redirected(tmp_path):
+    out = tmp_path / "httpx.jsonl"
+    out.write_text('{"url":"https://a.com"}\n')
+    client = _client()
+    token = "a" * 43
+    with (
+        patch.object(client.session, "post", return_value=_mock_response({})) as post,
+        patch.object(client.session, "patch", return_value=_mock_response({})) as patch_job,
+    ):
+        client.bind_job_upload_token("job-1", token)
+        client.import_file("eng-1", "httpx", str(out), job_id="job-1")
+        client.create_services("eng-1", [], job_id="job-1")
+        client.upload_job_result("job-1", {"findings": []})
+        client.complete_job("job-1", "pending")
+        client.import_file("eng-1", "httpx", str(out))
+        client.clear_job_upload_token("job-1")
+        client.import_file("eng-1", "httpx", str(out), job_id="job-1")
+        client.complete_job("job-1", "failed")
+    for call in post.call_args_list[:3]:
+        assert call.kwargs["headers"] == {"X-Job-Upload-Token": token}
+        assert call.kwargs["allow_redirects"] is False
+    for call in post.call_args_list[3:]:
+        assert "headers" not in call.kwargs
+    assert patch_job.call_args_list[0].kwargs["headers"] == {"X-Job-Upload-Token": token}
+    assert patch_job.call_args_list[0].kwargs["allow_redirects"] is False
+    assert "headers" not in patch_job.call_args_list[1].kwargs
+    assert "X-Job-Upload-Token" not in client.session.headers
+
+
+@pytest.mark.parametrize("token", ["", "a" * 39, "a" * 101, "a" * 42 + "\n", 123])
+def test_present_claim_upload_token_must_be_valid(token):
+    with pytest.raises(ValueError, match="invalid claim upload capability"):
+        api.claim_upload_token({"upload_token": token})
+    assert api.claim_upload_token({"status": "claimed"}) is None
+
+
+def test_claim_bound_upload_rejects_redirect(tmp_path):
+    out = tmp_path / "httpx.jsonl"
+    out.write_text('{"url":"https://a.com"}\n')
+    client = _client()
+    client.bind_job_upload_token("job-1", "a" * 43)
+    with patch.object(client.session, "post", return_value=_mock_response({}, status=302)):
+        with pytest.raises(requests.HTTPError, match="redirected"):
+            client.import_file("eng-1", "httpx", str(out), job_id="job-1")

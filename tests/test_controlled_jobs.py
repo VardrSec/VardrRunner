@@ -95,6 +95,17 @@ def test_late_stop_preserves_finalizing_upload_and_artifact(installed_queue_guar
     assert [call.args[1]["outcome"] for call in calls] == ["cancelled"]
 
 
+def test_controlled_claim_passes_upload_capability_to_active_job(installed_queue_guard, scenario):
+    client, _, _, _, _ = scenario
+    claim = client.claim_controlled.side_effect
+    client.claim_controlled.side_effect = lambda job_id, runner_id, **kwargs: {
+        **claim(job_id, runner_id),
+        "upload_token": "a" * 43,
+    }
+    execute(scenario)
+    client.bind_job_upload_token.assert_called_once_with("job-one", "a" * 43)
+
+
 def test_uncertain_stop_retains_observers_durable_pid(installed_queue_guard, scenario):
     _, store, _, handler, output = scenario
 

@@ -105,6 +105,16 @@ class AssetDownloadError(RuntimeError):
     """A pinned tool release asset could not be downloaded."""
 
 
+def claim_upload_token(claimed: dict) -> str | None:
+    """Read the optional new-Map capability without accepting malformed headers."""
+    if not isinstance(claimed, dict) or "upload_token" not in claimed:
+        return None
+    token = claimed["upload_token"]
+    if type(token) is not str or re.fullmatch(r"[A-Za-z0-9_-]{40,100}", token) is None:
+        raise ValueError("invalid claim upload capability")
+    return token
+
+
 def download_asset(url: str, dest: Path, *, max_bytes: int, timeout: int = 60) -> None:
     """Stream a public release asset to ``dest``, refusing anything over ``max_bytes``.
 
@@ -143,6 +153,7 @@ class VardrMapClient:
         backoff_factor: float = 0.5,
     ):
         self.base = api_url.rstrip("/")
+        self._job_upload_tokens: dict[str, str] = {}
         self.session = requests.Session()
         self.session.headers.update(
             {
@@ -181,8 +192,28 @@ class VardrMapClient:
         json: dict | None = None,
         files: dict | None = None,
         data: dict | None = None,
+        headers: dict[str, str] | None = None,
     ) -> Any:
-        r = self.session.post(self._url(path), json=json, files=files, data=data, timeout=60)
+        if headers:
+            r = self.session.post(
+                self._url(path),
+                json=json,
+                files=files,
+                data=data,
+                headers=headers,
+                timeout=60,
+                allow_redirects=False,
+            )
+        else:
+            r = self.session.post(
+                self._url(path),
+                json=json,
+                files=files,
+                data=data,
+                timeout=60,
+            )
+        if headers and 300 <= r.status_code < 400:
+            raise requests.HTTPError("claim-bound upload was redirected", response=r)
         r.raise_for_status()
         return r.json()
 
@@ -358,12 +389,31 @@ class VardrMapClient:
     def import_file(
         self, engagement_id: str, tool_type: str, file_path: str, job_id: str = ""
     ) -> dict:
+        headers = self._job_upload_headers(job_id)
         with open(file_path, "rb") as fh:
             return self.post(
                 f"/engagements/{engagement_id}/imports",
                 files={"file": (file_path, fh, "application/json")},
                 data={"tool_type": tool_type, **({"job_id": job_id} if job_id else {})},
+                **({"headers": headers} if headers else {}),
             )
+
+    def bind_job_upload_token(self, job_id: str, token: str | None) -> None:
+        """Bind a claim capability to this client's active job lifecycle."""
+        if token is None:
+            return
+        if claim_upload_token({"upload_token": token}) is None:
+            raise ValueError("invalid claim upload capability")
+        if job_id in self._job_upload_tokens:
+            raise ValueError("job upload capability is already active")
+        self._job_upload_tokens[job_id] = token
+
+    def clear_job_upload_token(self, job_id: str) -> None:
+        self._job_upload_tokens.pop(job_id, None)
+
+    def _job_upload_headers(self, job_id: str) -> dict[str, str] | None:
+        token = self._job_upload_tokens.get(job_id)
+        return {"X-Job-Upload-Token": token} if token else None
 
     # ------------------------------------------------------------------
     # Scan jobs (job queue for UI-initiated scans)
@@ -417,7 +467,19 @@ class VardrMapClient:
         payload: dict = {"status": status}
         if error:
             payload["error_message"] = error
-        r = self.session.patch(self._url(f"/jobs/{job_id}"), json=payload, timeout=30)
+        headers = self._job_upload_headers(job_id)
+        if headers:
+            r = self.session.patch(
+                self._url(f"/jobs/{job_id}"),
+                json=payload,
+                headers=headers,
+                timeout=30,
+                allow_redirects=False,
+            )
+        else:
+            r = self.session.patch(self._url(f"/jobs/{job_id}"), json=payload, timeout=30)
+        if headers and 300 <= r.status_code < 400:
+            raise requests.HTTPError("claim-bound completion was redirected", response=r)
         return self._classified(r)
 
     def claim_controlled(
@@ -482,7 +544,18 @@ class VardrMapClient:
 
     def create_services(self, engagement_id: str, services: list[dict], job_id: str = "") -> dict:
         """Bulk-upsert nmap service results for an engagement."""
+        headers = self._job_upload_headers(job_id)
         return self.post(
             f"/engagements/{engagement_id}/services",
             json={"services": services, **({"job_id": job_id} if job_id else {})},
+            **({"headers": headers} if headers else {}),
+        )
+
+    def upload_job_result(self, job_id: str, result: dict) -> dict:
+        """Upload a legacy Gate result with the active claim capability."""
+        headers = self._job_upload_headers(job_id)
+        return self.post(
+            f"/jobs/{job_id}/upload",
+            json=result,
+            **({"headers": headers} if headers else {}),
         )

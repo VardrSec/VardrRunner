@@ -1430,7 +1430,7 @@ class VardrGateHandler(ToolHandler[configs.VardrGateConfig]):
     ) -> str:
         result = json.loads(resources.read_report(output).decode("utf-8"))
         if job_id:
-            client.post(f"/jobs/{job_id}/upload", json=result)
+            client.upload_job_result(job_id, result)
         findings = result.get("findings") or []
         if self.completion_error(output):
             return "Identity preflight failed; authorization requests were not executed"

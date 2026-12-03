@@ -79,7 +79,7 @@ def test_result_keeps_preflight_and_unresolved_binding(monkeypatch, tmp_path, fa
     assert json.loads(out.read_text())["case_hash"]
     client = MagicMock()
     summary = h.upload(client, "eng", out, job_id="job")
-    assert client.post.call_args.kwargs["json"]["preflight"] == result(failed)["preflight"]
+    assert client.upload_job_result.call_args.args[1]["preflight"] == result(failed)["preflight"]
     assert bool(h.completion_error(out)) == failed
     assert ("preflight failed" in summary) == failed
 
@@ -172,7 +172,7 @@ def test_independent_reader_preflight_and_secret_are_retained(monkeypatch, tmp_p
     }
     client = MagicMock()
     handlers.VardrGateHandler().upload(client, "eng", out, job_id="job")
-    assert client.post.call_args.kwargs["json"]["assessments"] == artifact["assessments"]
+    assert client.upload_job_result.call_args.args[1]["assessments"] == artifact["assessments"]
 
 
 def test_reader_only_preflight_still_requires_capable_gate(tmp_path):
