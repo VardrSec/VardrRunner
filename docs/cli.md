@@ -92,7 +92,7 @@ vardrrunner(3f2a9c1e) > scope
 vardrrunner(3f2a9c1e) > exit
 ```
 
-- Every command, flag and `--help` works as it does on the command line. A leading
+- Commands in the console use the same flags as their one-shot versions. A leading
   `vardrrunner` is accepted (`vardrrunner jobs list`).
 - When stdin or stdout is not a terminal (a script, pipe or CI job), bare `vardrrunner`
   prints help and exits 2, as before.
@@ -103,7 +103,7 @@ vardrrunner(3f2a9c1e) > exit
 | `use <engagement-id>` | Fill in `--engagement`, and the ID `scope` takes, for every command. A value typed on the line still wins. |
 | `back` | Clear the engagement |
 | `banner` | Show the banner again |
-| `help`, `?` | Console commands, then the full command list |
+| `help`, `?`, `--help` | List the commands available in this console |
 | `exit`, `quit`, Ctrl+D | Leave |
 
 - **Errors keep the console open.** Ctrl+C cancels the running command, not the console.

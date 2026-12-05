@@ -13,6 +13,7 @@ import random
 import shlex
 import uuid
 from collections.abc import Callable, Sequence
+from copy import copy
 from dataclasses import dataclass
 from importlib import metadata
 from typing import Any
@@ -33,7 +34,7 @@ PROMPT = "vardrrunner"
 BLOCKED = frozenset({"mcp"})
 EXIT_WORDS = frozenset({"exit", "quit"})
 HELP_WORDS = frozenset({"help", "?"})
-BUILTINS = ("help", "use", "back", "banner", "exit", "quit")
+BUILTINS = ("help", "?", "use", "back", "banner", "exit", "quit")
 # Below this width the shield and the text beside it would wrap, so only the text shows.
 SHIELD_MIN_WIDTH = 84
 
@@ -300,7 +301,7 @@ class Session:
         word = args[0].lower()
         if word in EXIT_WORDS:
             return False
-        if word in HELP_WORDS:
+        if word in HELP_WORDS or args == ["--help"]:
             self._help()
         elif word == "use":
             self._use(args[1:])
@@ -321,6 +322,7 @@ class Session:
 
     def _help(self) -> None:
         table = Table.grid(padding=(0, 2))
+        table.add_row("help, ?, --help", "List commands available in this console")
         table.add_row("use <engagement-id>", "Fill in --engagement for every command")
         table.add_row("back", "Clear the engagement")
         table.add_row("banner", "Show the banner again")
@@ -328,7 +330,11 @@ class Session:
         console.print()
         console.print("[bold]Console commands[/bold]")
         console.print(table)
-        self._invoke(["--help"])
+        help_command = copy(self.command)
+        help_command.commands = {
+            name: cmd for name, cmd in self.command.commands.items() if name not in BLOCKED
+        }
+        help_command.main(args=["--help"], prog_name=PROMPT, standalone_mode=False)
 
     def _use(self, args: list[str]) -> None:
         if len(args) != 1:

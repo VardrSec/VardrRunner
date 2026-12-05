@@ -210,11 +210,18 @@ class TestHandle:
         assert "Error:" in out
         assert secret not in out
 
-    def test_help_lists_console_commands_and_app_commands(self, session, recording_console):
-        session.handle("help")
-        out = _output(recording_console)
-        assert "Console commands" in out
-        assert "use <engagement-id>" in out
+    @pytest.mark.parametrize("line", ["help", "?", "--help", "vardrrunner --help"])
+    def test_help_lists_commands_available_inside_the_console(self, line, session, capsys):
+        assert session.handle(line) is True
+        output = capsys.readouterr().out
+        assert "Console commands" in output
+        assert "help, ?" in output
+        assert "use <engagement-id>" in output
+        assert "heartbeat" in output
+        assert "mcp" not in output
+
+        session.command.main(args=["--help"], prog_name=shell.PROMPT, standalone_mode=False)
+        assert "mcp" in capsys.readouterr().out
 
     def test_banner_command_reprints_banner(self, session, recording_console):
         session.handle("banner")
@@ -421,6 +428,7 @@ class TestCompletion:
             read, completes = shell._reader(session)
         assert completes is True
         assert isinstance(prompt_session.call_args.kwargs["history"], InMemoryHistory)
+        assert "?" in prompt_session.call_args.kwargs["completer"].options
         assert read is prompt_session.return_value.prompt
 
     def test_reader_falls_back_to_input(self, session, monkeypatch):
