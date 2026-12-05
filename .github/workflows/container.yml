@@ -13,8 +13,29 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - name: Build development image
-        run: docker build -t vardrrunner:smoke .
+      - name: Record runner disk space
+        id: disk
+        run: |
+          read -r blocks bytes inodes < <(stat -f -c '%a %S %d' "$RUNNER_TEMP")
+          echo "free_mib=$((blocks * bytes / 1048576))" >> "$GITHUB_OUTPUT"
+          echo "inodes=$inodes" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Build development image (${{ steps.disk.outputs.free_mib }} MiB free, ${{ steps.disk.outputs.inodes }} inodes, image ${{ steps.disk.outputs.image }})
+        run: |
+          docker build -t vardrrunner:smoke . &
+          build_pid=$!
+          while kill -0 "$build_pid" 2>/dev/null; do
+            read -r blocks bytes inodes < <(stat -f -c '%a %S %d' "$RUNNER_TEMP")
+            free_mib=$((blocks * bytes / 1048576))
+            if (( free_mib < 128 || inodes < 128 )); then
+              echo "::error::Stopping the build with $free_mib MiB and $inodes inodes available for runner diagnostics."
+              kill "$build_pid" 2>/dev/null || true
+              wait "$build_pid" || true
+              exit 1
+            fi
+            sleep 2
+          done
+          wait "$build_pid"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: VardrSec/VardrGate
@@ -136,7 +157,7 @@ jobs:
             ${{ runner.temp }}/libpcap-regression.json
             ${{ runner.temp }}/libpcap-image-id.txt
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
       - name: Report reachable Go advisories in the shipped binaries
         shell: bash
         run: |
@@ -188,4 +209,4 @@ jobs:
             ${{ runner.temp }}/bins/*.govulncheck.txt
             ${{ runner.temp }}/bins/*.govulncheck.exit
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
