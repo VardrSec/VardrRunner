@@ -136,7 +136,7 @@ jobs:
             ${{ runner.temp }}/libpcap-regression.json
             ${{ runner.temp }}/libpcap-image-id.txt
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
       - name: Report reachable Go advisories in the shipped binaries
         shell: bash
         run: |
@@ -188,4 +188,4 @@ jobs:
             ${{ runner.temp }}/bins/*.govulncheck.txt
             ${{ runner.temp }}/bins/*.govulncheck.exit
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
