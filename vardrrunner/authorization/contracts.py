@@ -194,7 +194,7 @@ class ValidationContext:
     stop_work: bool = False
     revoked_grants: frozenset[tuple[str, str, str]] = frozenset()
     capabilities: frozenset[str] = frozenset({PROFILE})
-    # Production managed status/leases are deliberately not implemented in NM-1.
+    # The reference validator does not implement production managed status or leases.
     managed_status_verified: bool = False
     # Explicit secondary artifact for the dormant finite recon projection only.
     dnsx_sha256: str | None = None

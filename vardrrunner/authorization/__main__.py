@@ -1,4 +1,4 @@
-"""Explicit file-based NM-1 prototypes; never starts tools or polls Map."""
+"""File-based authorization reference utilities; never starts tools or polls Map."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def _write(path: str, value: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="NM-1 authorization reference prototypes (no target execution)"
+        description="Authorization contract validation utilities (no target execution)"
     )
     commands = parser.add_subparsers(dest="command", required=True)
     plan = commands.add_parser("plan")

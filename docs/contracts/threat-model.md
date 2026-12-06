@@ -7,7 +7,7 @@ as untrusted inputs. The local operator controls the enrolled trust store, curre
 authority snapshot, Gate executable and journal location. The validator authenticates
 permission assertions; it cannot establish legal authority or attest an uncompromised
 host. A privileged attacker who can replace the validator, keys or durable journal
-is outside this prototype's guarantee.
+is outside the validator's guarantee.
 
 Bootstrap by explicitly reviewing issuer ID, key ID, public-key fingerprint, allowed
 origins and allowed purposes out of band, then provisioning an operator-owned trust
@@ -36,7 +36,7 @@ permissions and retained backups; restoring an old ledger is not replay-safe.
 | Crawler/templates/captures not represented in the plan | Unsupported profile; no Strict capability assertion or legacy fallback. |
 | Contract replay, duplicate ordinal or concurrent consume | Transactional journal uniqueness and consumption before tool launch. |
 | Stale owner or reissued attempt while a tool may run (G05) | Monotonic per-issuer/job fences; active reservation blocks new issuance/consumption until trusted completion. Unknown termination remains reserved. |
-| AI queues a job or fabricates approval metadata (G13) | Queueing has no approval authority. No approval MCP/API tool; signed operator receipt required. Map prototype accepts trusted owner-session provenance only. |
+| AI queues a job or fabricates approval metadata (G13) | Queueing has no approval authority. No approval MCP/API tool; signed operator receipt required. The reference Map interface accepts trusted owner-session provenance only. |
 | Revoked/changed authorization, stop-work, expired grant | Check current revision and snapshot digest, stop/revocation state and grant expiry before consumption. No claim of terminating an already active process. |
 | Disconnected Map masquerades as standalone | Origin/control binding; managed runtime unsupported without authenticated current control. No fallback. |
 | Clock rollback or corrupted local state | Durable clock high-water mark and fail-closed ledger operations; privileged snapshot rollback remains outside the guarantee. |
@@ -59,7 +59,7 @@ Grant/provider revocation and immediate in-flight cancellation are separate conc
 Legacy engagements and CLI/queue behavior remain unchanged and retain their current
 limitations. Future v1-required jobs must negotiate support explicitly and refuse
 older components rather than silently downgrade. Rollback removes the opt-in
-prototype; retain its journal for audit and do not reuse spent contract IDs/counts.
+reference interface; retain its journal for audit and do not reuse spent contract IDs/counts.
 Nothing here changes assessment classifications, case hashes or evidence semantics.
 
 The synthetic fixture library, negative tests and explicit cross-repository trials

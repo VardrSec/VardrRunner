@@ -1,9 +1,9 @@
 # Explicit finite Recon
 
-This source feature adds a bounded DNS-to-HTTPS journey to the existing standalone
-workspace workflow. It does not enable background work. Full and Mapless use the
-same Runner, journal, signed permission and export. Compatible distribution pins
-and installed evidence are separate from source implementation.
+Finite Recon runs a bounded DNS-to-HTTPS journey in a standalone workspace.
+It does not enable background work. Full and Mapless use the same Runner,
+journal, signed permission and export. Use compatible distribution pins;
+source availability does not establish installed platform support.
 
 Use a workspace and private issuer created with the existing `workspace create`
 and `workspace authority-init` commands. Prepare a reviewed `recon.json` containing:

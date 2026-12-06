@@ -75,7 +75,6 @@ announce a published package, image or release. See
 - Upgrade runtime security packages, protect agent-local credentials, retain
   secret scanning and make required release SBOM failures visible.
 - Correct documented environment-variable names and clarify platform limits.
-- Separate public user documentation from private planning and validation notes.
 
 - Reconcile CLI, container and limitations documentation with standalone and
   controlled execution, and route Full and Mapless users to the distribution guides.
@@ -97,12 +96,12 @@ VardrGate build with `run --literal-job` and approved credential references. See
   the approval command. The pre-run preview lists each identity's reference names. Gate
   is invoked with `run --literal-job`, which requires a VardrGate build with that flag.
   Credential targets require a fixed authority without URL user information; setup
-  captures in paths and queries remain supported. See ADR 0023.
+  captures in paths and queries remain supported.
 
 - Run every tool, including version probes, with an allowlisted environment instead of the
   runner's full environment. `VARDRMAP_API_KEY`, identity tokens and unrelated variables no longer
   reach tool processes; VardrGate could previously expand them from a job's `${VAR}` references.
-  Tools keep their file-based configuration. See ADR 0022.
+  Tools keep their file-based configuration.
 
 - Correct README/development/CLI tool tables to distinguish the excluded native
   Gau archive from its reviewed container source build. Remove the stale native
@@ -124,16 +123,16 @@ VardrGate build with `run --literal-job` and approved credential references. See
 
 - Exclude the native Gau archive (breaking for native Gau users): `tools install gau` is
   refused, `tools install --all` skips it, and `run gau` executes only the reviewed container
-  source build. The upstream archive disables provider TLS verification (ADR 0021).
+  source build. The upstream archive disables provider TLS verification.
 
 - Raise the container source builds to x/net 0.62.0 (GO-2026-6860) and patch goldmark 1.7.17
   (GO-2026-5320) where linked, with the resolver-required x/crypto 0.58.0 and x/text 0.43.0.
   `govulncheck` reports no reachable advisory for httpx, Subfinder, Katana, DNSx, FFUF and
-  Gau; Nuclei retains the unfixable unmaintained-openpgp advisory. See ADR 0020.
+  Gau; Nuclei retains the unfixable unmaintained-openpgp advisory.
 
 - Extend the container toolkit's recorded source-build contract to the existing httpx 1.12.0,
   Subfinder 2.17.0 and FFUF 2.3.0 (Go 1.27.3, patched x/net and compress). Native archives,
-  runtime hash checks and the nine-tool baseline are unchanged. See ADR 0020.
+  runtime hash checks and the nine-tool baseline are unchanged.
 
 - Fix container Gau's provider TLS verification and zero-exit provider failures
   through four reviewed source substitutions with explicit patched-source
@@ -170,7 +169,7 @@ VardrGate build with `run --literal-job` and approved credential references. See
   contract and `doctor --offline` to skip release discovery while checking the
   configured backend. Missing/unsupported/inconsistent readiness fails the
   requested check; ordinary doctor behavior and explicit execution are unchanged.
-  Requires a Map backend implementing ADR 0003; see Runner ADR 0018.
+  Requires a Map backend implementing the v1 readiness contract.
 
 - Resolve independent Gate write-verifier credentials locally and validate their
   declared principal preflight alongside caller diagnostics. Preserve additive
@@ -234,7 +233,7 @@ Interactive console, and removal of the legacy daemon and service commands —
   until `back`. Errors and Ctrl+C keep the console open; `mcp` is refused inside it, and it
   closes itself after `update` installs a newer version. The banner shows the version,
   counts, VardrMap host, a cached update notice, a quote and a tip, offline and without the
-  API key (ADR 0017).
+  API key.
 - Optional `shell` extra (`prompt_toolkit`) for tab completion and in-memory history.
 - `Website` link on the PyPI page.
 
@@ -271,7 +270,7 @@ checks are always fresh. No backend change required. See
 
 - `update check` always asks PyPI instead of answering from the 24-hour cache, which could
   report "Up to date" for hours after a release. `--force` is still accepted and does nothing
-  extra. `status` and `--version` keep using the cache. See the ADR 0012 amendment.
+  extra. `status` and `--version` keep using the cache.
 
 ## [0.49.0] — 2026-10-24
 
@@ -457,7 +456,7 @@ MCP phase 6 — versioned methodology checklists, with coverage kept out of the 
   recorded manual work evidences it as well as a job does). A test asserts both methodologies
   contain items of each kind so the distinction cannot become decorative, and the field's
   former name `evidence` is refused at load because it invited reading "tested by hand" as
-  "unevidenced". See ADR 0015 § Amendment (v0.45.0).
+  "unevidenced".
 - **Scope is stated per methodology.** The WSTG entry is a category-level planning guide over
   the guide's twelve top-level categories; OWASP identifies individual scenarios separately as
   `WSTG-<version>-<category>-<number>` (e.g. `WSTG-v42-INFO-02`), and scenario-level mapping is
@@ -503,7 +502,7 @@ MCP phases 4/5 — the engagement reads the prompts were missing, and case/repor
   assertions only a person can honestly make. Saving a case declares a human reviewed it, which
   is the whole purpose of `--reviewed`; a deliverable revision is immutable and is what reaches
   the client. The server drafts and reads in both areas and stops where a human has to commit.
-  See ADR 0015 § Amendment (v0.44.0).
+
 
 ## [0.43.0] — 2026-10-09
 
@@ -584,7 +583,7 @@ Four MCP prompts for the workflows every engagement repeats. See
   content in the agent's context, while findings, recon URLs and scanner output come from the
   targets under test, so none of that is embedded; the agent gathers it through the read tools,
   where it is already framed as untrusted data. A test asserts expansion never touches the API
-  client. See ADR 0015 § Amendment (v0.42.0).
+  client.
 
 No tool, endpoint or backend change: the prompts drive the tools v0.40.0 already exposed.
 
@@ -623,8 +622,7 @@ correctly. **Requires VardrMap v0.39.0.** See [`changelog/v0.41.0.md`](changelog
 ## [0.40.0] — 2026-10-08
 
 Optional MCP server so an AI agent can drive an engagement. See
-[`changelog/v0.40.0.md`](changelog/v0.40.0.md) and
-ADR 0015.
+[`changelog/v0.40.0.md`](changelog/v0.40.0.md).
 
 ### Added
 
@@ -711,8 +709,7 @@ other tool is unaffected.
 ## [0.37.0] — 2026-10-08
 
 Pinned, verified tool installs in one folder. See
-[`changelog/v0.37.0.md`](changelog/v0.37.0.md) and
-ADR 0014.
+[`changelog/v0.37.0.md`](changelog/v0.37.0.md).
 
 ### Added
 
@@ -752,19 +749,7 @@ ADR 0014.
 
 ### Documentation
 
-- **ADR index completed.** ADRs 0010–0013 (execution journal, runner identity and service
-  management, compatibility and safety controls, guided setup) were written across v0.32.0–
-  v0.35.0 but never added to `docs/adr/README.md`, so four accepted
-  decisions were unreachable from the index.
-- **`tests/test_credentials_posture.py` added to the test table** in
-  `docs/development.md` — it was the only test file missing.
-- **`CLAUDE.md` module map completed.** `target_safety.py`, `errors.py`, `policy.py`,
-  `credentials.py` and `redaction.py` were all missing from the orientation list.
-- **Corrected the credential summary in `CLAUDE.md`**, which still described a "plaintext
-  config fallback". Since v0.31.0 that path is opt-in via `--allow-plaintext-credentials`,
-  not a silent fallback — the stale wording described exactly the behaviour ADR 0009
-  removed.
-
+- Clarify credential storage: plaintext configuration has required explicit opt-in since v0.31.0.
 
 
 ## [0.36.1] — 2026-08-21
@@ -837,8 +822,7 @@ Add target classification and explicit local deny rules. See [`changelog/v0.36.0
 ## [0.35.0] — 2026-08-18
 
 Add guided setup and final
-host-lifecycle hardening. See [`changelog/v0.35.0.md`](changelog/v0.35.0.md) and
-ADR 0013.
+host-lifecycle hardening. See [`changelog/v0.35.0.md`](changelog/v0.35.0.md).
 
 ### Added
 
@@ -867,8 +851,7 @@ ADR 0013.
 
 Add explicit runner/backend compatibility,
 local resource policy, target-shape validation, bounded queue concurrency, and opt-in
-release checks. See [`changelog/v0.34.0.md`](changelog/v0.34.0.md) and
-ADR 0012.
+release checks. See [`changelog/v0.34.0.md`](changelog/v0.34.0.md).
 
 ### Added
 
@@ -897,8 +880,7 @@ ADR 0012.
 
 Add stable runner identity, structured daemon logs,
 native user-service management, and production readiness checks. See
-[`changelog/v0.33.0.md`](changelog/v0.33.0.md) and
-ADR 0011.
+[`changelog/v0.33.0.md`](changelog/v0.33.0.md).
 
 ### Added
 
@@ -923,8 +905,7 @@ ADR 0011.
 ## [0.32.0] — 2026-08-18
 
 Add durable execution, crash reconciliation, run
-manifests, and local audit export. See [`changelog/v0.32.0.md`](changelog/v0.32.0.md) and
-ADR 0010.
+manifests, and local audit export. See [`changelog/v0.32.0.md`](changelog/v0.32.0.md).
 
 ### Added
 
@@ -978,8 +959,7 @@ Phase 1 completion and integration hardening. See
 ## [0.31.0] — 2026-08-17
 
 Improve credential storage fails closed. See
-[`changelog/v0.31.0.md`](changelog/v0.31.0.md) and
-ADR 0009.
+[`changelog/v0.31.0.md`](changelog/v0.31.0.md).
 
 ### Changed
 
@@ -1045,8 +1025,7 @@ every trust boundary. See [`changelog/v0.30.0.md`](changelog/v0.30.0.md).
 ## [0.29.0] — 2026-08-17
 
 Improve the runner can now tell a halt order
-from a lost race. See [`changelog/v0.29.0.md`](changelog/v0.29.0.md) and
-ADR 0008.
+from a lost race. See [`changelog/v0.29.0.md`](changelog/v0.29.0.md).
 
 ### Fixed
 
@@ -1118,8 +1097,6 @@ ADR 0008.
 - **`login --url` / `--key` documented** in `docs/cli.md`, with a warning that passing
   `--key` writes a live credential into shell history and that the hidden-input prompt or
   `VARDRMAP_API_KEY` should be preferred.
-- **ADR 0003 amended** to record that PyPI publishing went live in v0.28.0, and that the
-  original ADR did not account for operators without Python.
 
 ## [0.28.0] — 2026-08-17
 
@@ -1148,19 +1125,14 @@ First release published to PyPI. See [`changelog/v0.28.0.md`](changelog/v0.28.0.
 - **Docs resynced to the shipped v0.27.0 surface.** `whoami`, `engagements`, and `scope`
   are documented for the first time; `run` target-source and per-tool flags, the daemon's
   `--poll-interval` / `--heartbeat-interval` / `--log-file`, and the 500-target cap are
-  now in [`docs/cli.md`](docs/cli.md). `docs/architecture.md` gains the full endpoint
-  table the runner calls and corrects the claim that all local state lives under
-  `~/.vardrmap/` (the daemon PID file is `~/.vardrrunner.pid`).
+  now in [`docs/cli.md`](docs/cli.md). The daemon PID file is `~/.vardrrunner.pid`, outside `~/.vardrmap/`.
 - **Stale figures corrected.** Test count was recorded as 222, 384, and 421 in three
   different files; it is 439 at ~96% coverage. Repository URLs moved from
-  `jorge-aquino/*` to `VardrSec/*` (ADR 0001 keeps its original path as a historical
-  record).
-- **Missing per-version notes added** for v0.22.2, v0.23.0, and v0.24.0, and ADRs
-  0005–0007 added to the ADR index.
+  `jorge-aquino/*` to `VardrSec/*`.
+- **Missing per-version notes added** for v0.22.2, v0.23.0, and v0.24.0, with their historical behavior documented.
 - **Two shipped-vs-documented mismatches recorded** rather than papered over: the
   `--max-targets` option (v0.22.1) was never wired into `cli.py`, and `import ffuf`
-  (v0.21.1) is still a registered command. Both are noted in `CLAUDE.md`, `docs/cli.md`,
-  and the affected changelog entries.
+  (v0.21.1) is still a registered command. Both are documented in the CLI reference and affected release notes.
 
 ## [0.27.0] — 2026-08-04
 
@@ -1185,7 +1157,7 @@ First release published to PyPI. See [`changelog/v0.28.0.md`](changelog/v0.28.0.
 ## [0.25.0] — 2026-07-08
 
 ### Added
-- **`vardrgate_api_test` job handler.**  VardrRunner can now run VardrGate API authorization tests as jobs. The handler shells out to the `vardrgate run --job … --out …` binary (added to the tool allowlist as `vardrgate`), captures the sanitized result JSON, and uploads it to the job via `POST /jobs/{id}/upload`. The job is self-contained — the test case travels in the job config, so there are no scope/recon targets to resolve. VardrRunner imports no VardrGate internals; the coupling is the CLI/JSON contract only. See ADR 0006.
+- **`vardrgate_api_test` job handler.**  VardrRunner can now run VardrGate API authorization tests as jobs. The handler shells out to the `vardrgate run --job … --out …` binary (added to the tool allowlist as `vardrgate`), captures the sanitized result JSON, and uploads it to the job via `POST /jobs/{id}/upload`. The job is self-contained — the test case travels in the job config, so there are no scope/recon targets to resolve. VardrRunner imports no VardrGate internals; the coupling is the CLI/JSON contract only.
 - **`VardrGateConfig`.**  Typed, validated config for the new job type (`test_case`, `execution`, optional `policy_id`).
 
 ### Changed
@@ -1304,7 +1276,6 @@ Run-scoped pipeline isolation. See [changelog/v0.21.0.md](changelog/v0.21.0.md) 
 - **`ToolHandler.normalize_handoff_targets(targets)`** — new method that strips URL
   scheme/path for host-only tools (nmap, dnsx, naabu), matching what their
   `resolve_targets()` does for backend recon. Default is identity.
-- **ADR 0005** documents the design decision. See `docs/adr/0005-run-scoped-pipelines.md`.
 
 ### Changed
 - `commands/pipeline._run_stage()` return type changed from `bool` to
@@ -1346,8 +1317,7 @@ Secure credentials + broader recon coverage. See
   keychain (macOS Keychain, Windows Credential Locker, Linux Secret Service) by default, with
   the backend URL kept in `config.json`. Key resolution is `VARDRMAP_API_KEY` env > keychain >
   legacy config file. On a headless box with no keyring backend it falls back to the plaintext
-  config file with a warning, so servers keep working. See
-  docs/adr/0004-credential-storage.md.
+  config file with a warning, so servers keep working.
 - **`vardrrunner logout`** — removes the stored key from the keychain and config file, leaves
   the API URL in place, and warns if `VARDRMAP_API_KEY` is still set in the environment.
 ### Changed
@@ -1394,8 +1364,7 @@ First feature release from the standalone repo. See
   is refactored into a `ToolHandler` per job type (`handlers.py`) driven by one uniform
   lifecycle (`_execute_one`): capability check → config → targets → claim → events → upload
   → done/fail. Every tool now gets identical claim/event/failure handling, and adding a tool
-  is a one-file change. See
-  docs/adr/0002-tool-handler-registry.md.
+  is a one-file change.
 - **Direct `run` commands share the typed-config/handler path.** `run httpx|subfinder|nuclei|nmap`
   now validate their options through the same configs and reuse the same handlers as jobs and
   pipelines, so `run nmap --timing 9` is rejected (not silently clamped) and `run nuclei
@@ -1425,8 +1394,7 @@ First release from the standalone repository. See
 
 ### Changed
 - Extracted VardrRunner into its own repository from the VardrMap monorepo, preserving
-  full commit history via `git subtree split`. See
-  docs/adr/0001-extract-vardrrunner-from-vardrmap.md.
+  full commit history via `git subtree split`.
 - **Corrected the package version** from a misleading `0.1.0` to `0.18.0` (the package
   already carried v0.17.x of features). Version is now single-sourced from
   `vardrrunner/__init__.py` and read dynamically by `pyproject.toml`; the heartbeat reports it.
@@ -1434,9 +1402,7 @@ First release from the standalone repository. See
   three plus coverage now run in CI on Python 3.10–3.12.
 
 ### Added
-- Standalone repo scaffolding: `CLAUDE.md` (with the shared VardrSec Engineering Charter),
-  `README.md`, `docs/` (architecture, development, CLI reference, ADRs), `changelog/`,
-  CI workflow, and `.gitignore`.
+- Standalone repository with a README, CLI reference, changelog, CI and ignore rules.
 - `LICENSE` (MIT).
 - `[project.optional-dependencies] dev` extra in `pyproject.toml` — `pip install -e ".[dev]"`.
 
@@ -1476,7 +1442,7 @@ recorded here for continuity; their commits are present in this repo's history.
 - subfinder support for wildcard scope; `jobs list` / `jobs run`; missing tool marks job
   failed instead of silently skipping; `status` command
 
-- Unreleased: dormant finite DNS/HTTP recon plan projection and whole-journey approval validation; no execution capability enabled (ADR 0041).
+- Unreleased: dormant finite DNS/HTTP recon plan projection and whole-journey approval validation; no execution capability enabled.
 
 Dormant recon follow-up: distinguish `vardr.finite-recon-plan/1` from the unchanged
 Gate schema; recheck the shared recon deadline at final ledger issuance/consumption.
