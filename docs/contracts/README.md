@@ -4,7 +4,7 @@ The schemas describe decoded payloads/envelopes; signature, time, scope, plan
 recompilation, grants and durable-state checks are additional mandatory rules.
 The opt-in file-based reference utilities do not change installed queue enforcement.
 See the [threat model](threat-model.md) for trust bootstrap, rotation and
-the limits of the initial enforcement profile.
+the limits of the enforcement profile.
 
 - An approval signs a complete context, including execution count, scope, limits
   and validity. It can allocate multiple unchanged-plan contracts. Each contract
