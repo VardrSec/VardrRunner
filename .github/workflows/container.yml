@@ -4,15 +4,67 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      clean:
+        description: Build from source without restoring the persistent cache
+        type: boolean
+        default: true
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  container:
+  changes:
+    name: Select container checks
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    outputs:
+      container: ${{ steps.select.outputs.container }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify change selection
+        run: python3 .github/scripts/test_ci_changes.py
+      - name: Verify cache publication bounds
+        run: python3 .github/scripts/test_build_cache.py
+      - name: Select checks from the complete change
+        id: select
+        run: python3 .github/scripts/ci_changes.py
+
+  container:
+    needs: changes
+    if: needs.changes.outputs.container == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      USE_BUILD_CACHE: ${{ github.event_name != 'workflow_dispatch' || !inputs.clean }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
+      - name: Set up one builder for core and toolkit
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Restore source-build cache
+        id: cache
+        if: github.event_name != 'workflow_dispatch' || !inputs.clean
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/runner-build-cache
+          key: ${{ runner.os }}-runner-build-v1-${{ hashFiles('Dockerfile', '.dockerignore', 'container/**', 'pyproject.toml', 'vardrrunner/tool_manifest.json', '.github/workflows/container.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-runner-build-v1-
       - name: Record runner disk space
         id: disk
         run: |
@@ -21,8 +73,14 @@ jobs:
           echo "inodes=$inodes" >> "$GITHUB_OUTPUT"
           echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
       - name: Build development image (${{ steps.disk.outputs.free_mib }} MiB free, ${{ steps.disk.outputs.inodes }} inodes, image ${{ steps.disk.outputs.image }})
+        env:
+          RESTORE_CACHE: ${{ steps.cache.outcome == 'success' }}
         run: |
-          docker build -t vardrrunner:smoke . &
+          cache_from=()
+          if [[ "$USE_BUILD_CACHE" == 'true' && "$RESTORE_CACHE" == 'true' && -f "$RUNNER_TEMP/runner-build-cache/index.json" ]]; then
+            cache_from=(--cache-from "type=local,src=$RUNNER_TEMP/runner-build-cache")
+          fi
+          docker buildx build --load "${cache_from[@]}" -t vardrrunner:smoke . &
           build_pid=$!
           while kill -0 "$build_pid" 2>/dev/null; do
             read -r blocks bytes inodes < <(stat -f -c '%a %S %d' "$RUNNER_TEMP")
@@ -42,9 +100,16 @@ jobs:
           # NM-1 review companion; distribution pins remain unchanged.
           ref: e99714b8567d1bc415c8feeeef4c7454e13aa905
           path: .gate-source
+          persist-credentials: false
       - name: Build tool-enabled image and verify immutable tools
+        env:
+          RESTORE_CACHE: ${{ steps.cache.outcome == 'success' }}
         run: |
-          docker build --target toolkit --build-context gate=./.gate-source -t vardrrunner:toolkit .
+          cache_from=()
+          if [[ "$USE_BUILD_CACHE" == 'true' && "$RESTORE_CACHE" == 'true' && -f "$RUNNER_TEMP/runner-build-cache/index.json" ]]; then
+            cache_from=(--cache-from "type=local,src=$RUNNER_TEMP/runner-build-cache")
+          fi
+          docker buildx build --load "${cache_from[@]}" --target toolkit --build-context gate=./.gate-source -t vardrrunner:toolkit .
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint python vardrrunner:toolkit -c 'import os, shutil; from vardrrunner import toolchain; assert os.getuid()==10001; assert "GODEBUG" not in os.environ; [toolchain.verify(n) for n in toolchain.manageable_tools() if n != "nuclei"]; assert toolchain.status("nuclei", "nuclei").source == "missing"; assert shutil.which("vardrgate") and not shutil.which("nmap")'
       - name: Verify queue firewall on an isolated dual-stack bridge
         env:
@@ -158,6 +223,7 @@ jobs:
             ${{ runner.temp }}/libpcap-image-id.txt
           if-no-files-found: error
           retention-days: 1
+
       - name: Report reachable Go advisories in the shipped binaries
         shell: bash
         run: |
@@ -210,3 +276,20 @@ jobs:
             ${{ runner.temp }}/bins/*.govulncheck.exit
           if-no-files-found: error
           retention-days: 1
+
+      # Cache export is an optimization after all verification, never a gate.
+      # Only main builds can publish; PR cache scopes cannot feed main.
+      - name: Export bounded source-build cache
+        id: export-cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: bash .github/scripts/export_build_cache.sh
+      - name: Save source-build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.export-cache.outcome == 'success' && steps.export-cache.outputs.ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/runner-build-cache
+          key: ${{ runner.os }}-runner-build-v1-${{ hashFiles('Dockerfile', '.dockerignore', 'container/**', 'pyproject.toml', 'vardrrunner/tool_manifest.json', '.github/workflows/container.yml') }}
