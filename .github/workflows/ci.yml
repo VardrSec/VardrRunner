@@ -36,7 +36,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/metadata"
           source "$RUNNER_TEMP/metadata/bin/activate"
           python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
-          python -m pip install --no-deps "$RUNNER_TEMP"/wheels/vardrrunner-*.whl
+          python -m pip install "$RUNNER_TEMP"/wheels/vardrrunner-*.whl
           python -I -c 'import vardrrunner'
           python -m pip install pytest PyYAML
           python -m pytest tests/test_release_sbom_policy.py
