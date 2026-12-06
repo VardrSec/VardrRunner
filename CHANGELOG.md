@@ -399,8 +399,8 @@ dalfox XSS scanning. **Pairs with VardrMap v0.41.0**, which adds the job type an
   completed scan; anything else fails the job. The first version of this change failed every
   job in which dalfox *found* something, because it treated any non-zero exit as a failure —
   missed by 1165 tests since they mock the subprocess, and caught by running the real binary.
-  Every other tool keeps the stricter rule. **Behaviour change** relative to the first revision of
-  this PR (never merged or released): jobs in which dalfox found XSS used to fail and now succeed.
+  Every other tool keeps the stricter rule. Valid Dalfox reports containing XSS findings
+  are accepted as successful scan results.
 - **The outcome comes from the exit code and the report together; a report existing proves
   nothing.** An unreachable target makes dalfox exit `2` while writing a valid, empty report,
   which reads identically to a clean scan. An absent, empty, corrupt or wrong-shaped report fails

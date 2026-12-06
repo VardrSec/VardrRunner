@@ -33,8 +33,8 @@ contains the entire module source, including the original BSD license,
 unchanged go.mod/go.sum, and modified/new tests. It has canonical member order,
 modes and zero timestamps and is intentionally uncompressed to avoid compressor
 version differences. The original ZIP, patch, source tar and separate license
-are retained under the installed Nuclei provenance directory, together with the
-main build module's final go.mod/go.sum and binary build information. Source
+are retained in each source-built consumer's provenance directory, together with
+the main build module's final go.mod/go.sum and binary build information. Source
 identity is independent of filesystem timestamps.
 
 The main module declares exactly one local replacement at
@@ -47,17 +47,19 @@ for modified code. These hashes are integrity checks, not signatures.
 
 ## Tests and limitations
 
-The Nuclei builder executes the bounded GitService/signing tests against its
+Each bundled consumer's build runs the bounded signing tests against its
 **final selected module graph**, retaining JSON test events. The historical
+Nuclei build additionally exercised its GitService tests. The historical
 2019 signing fixture expired in 2021. The valid-key roundtrip therefore uses a
 fresh generated key, while a separate test requires the historical expired key
 to be rejected under the maintained library's default policy. The installer
 requires the valid signed-commit, fresh crypto roundtrip and expired-key tests
 to pass, along with a successful package result and no failing events.
 
-A full Nuclei build is required to qualify this API-type change for this exact
-consumer. This is not proof of universal compatibility, an external target scan,
-a runtime Nuclei template execution test, or byte-reproducible Go binaries.
+Qualification is limited to the exact consumer and its tested module graph.
+The historical Nuclei checks do not establish runtime template behavior.
+These tests do not prove universal compatibility, external scan behavior or
+byte-reproducible Go binaries.
 The source archive is reproducible; build-time keys and test timestamps are not.
 No advisory ignore list or scanner suppression is introduced. A newly built
 exact-image vulnerability scan remains necessary before release disposition.
@@ -80,8 +82,7 @@ they are not a blanket SDK compatibility claim.
 ### Reviewed historical secret-scan fixture
 
 The full all-refs Gitleaks scan identified one public upstream `testGPGKey`
-fixture copied into the historical source manifest on the preserved candidate
-branch. The 3,525-byte armored block is byte-identical to
+fixture copied into a historical source manifest. The 3,525-byte armored block is byte-identical to
 [upstream v30.1.0](https://github.com/google/go-github/blob/371b0007be89061b4cf899dc2083dd08e3912c14/github/git_commits_test.go),
 SHA256 `83a86feece381d0bcb74be3c36914510e03188b81a34c3559fc56e65e1941cdd`.
 This public test key expired in 2021; it is not an operational credential and
