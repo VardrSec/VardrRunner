@@ -14,42 +14,51 @@ class SelectionTests(unittest.TestCase):
     def test_prose_only(self):
         self.assertEqual(
             classify(["CHANGELOG.md", "SECURITY.md", "docs/container.md"]),
-            {"ci": False, "container": False},
+            {"ci": False, "container": False, "metadata": False},
         )
 
     def test_runtime_and_build_inputs_keep_every_check(self):
         for path in (
             "vardrrunner/api.py", "vardrrunner/tool_manifest.json", "Dockerfile",
-            "Dockerfile.worker", ".dockerignore", "README.md", "LICENSE", "pyproject.toml",
+            "Dockerfile.worker", ".dockerignore", "LICENSE", "pyproject.toml",
             "container/glibc/build.sh", "container/acl/README.md", "tests/container_gau.py",
             "tests/test_egress_packets.py", "docs/contracts/contract-v1.schema.json",
             ".github/workflows/container.yml", ".github/scripts/ci_changes.py", "new-component/file",
         ):
             with self.subTest(path=path):
-                self.assertEqual(classify([path]), {"ci": True, "container": True})
+                self.assertEqual(classify([path]), {"ci": True, "container": True, "metadata": True})
+
+    def test_policy_and_packaging_union(self):
+        policy = [".gitleaksignore", ".github/workflows/secrets.yml", ".github/dependabot.yml",
+                  ".github/workflows/tool-pins.yml", ".gitignore"]
+        self.assertFalse(any(classify(policy).values()))
+        for path in ("README.md", ".github/workflows/release.yml"):
+            self.assertEqual(classify([path] + policy), {"ci": False, "container": False, "metadata": True})
+            self.assertTrue(all(classify([path, "vardrrunner/api.py"] + policy).values()))
+        self.assertTrue(all(classify([]).values()))
 
     def test_unit_only_change_keeps_full_ci_without_container_build(self):
-        self.assertEqual(classify(["tests/test_config.py"]), {"ci": True, "container": False})
+        self.assertEqual(classify(["tests/test_config.py"]), {"ci": True, "container": False, "metadata": False})
 
     def test_mixed_docs_and_code(self):
         self.assertEqual(
-            classify(["docs/cli.md", "vardrrunner/cli.py"]), {"ci": True, "container": True}
+            classify(["docs/cli.md", "vardrrunner/cli.py"]), {"ci": True, "container": True, "metadata": True}
         )
 
     def test_unknown_manual_and_bad_event_run_everything(self):
         for name, event in (("workflow_dispatch", {}), ("pull_request", {}), ("push", {})):
             with self.subTest(name=name):
-                self.assertEqual(select(name, event), {"ci": True, "container": True})
+                self.assertEqual(select(name, event), {"ci": True, "container": True, "metadata": True})
 
     def test_failed_diff_runs_everything(self):
         event = {"before": "a" * 40, "after": "b" * 40}
         with patch("ci_changes.subprocess.run", side_effect=subprocess.CalledProcessError(1, "git")):
-            self.assertEqual(select("push", event), {"ci": True, "container": True})
+            self.assertEqual(select("push", event), {"ci": True, "container": True, "metadata": True})
 
     def test_first_push_runs_everything(self):
         self.assertEqual(
             select("push", {"before": "0" * 40, "after": "b" * 40}),
-            {"ci": True, "container": True},
+            {"ci": True, "container": True, "metadata": True},
         )
 
 
@@ -87,7 +96,7 @@ class GitDiffTests(unittest.TestCase):
         head = self.commit()
         paths = changed_paths("push", {"before": self.base, "after": head})
         self.assertEqual(set(paths), {"vardrrunner/example.py", "docs/guide.md"})
-        self.assertEqual(classify(paths), {"ci": True, "container": True})
+        self.assertEqual(classify(paths), {"ci": True, "container": True, "metadata": True})
 
     def test_rename_into_docs_still_checks_deleted_code(self):
         self.git("mv", "vardrrunner/example.py", "docs/example.md")
@@ -97,15 +106,16 @@ class GitDiffTests(unittest.TestCase):
         }})
         self.assertIn("vardrrunner/example.py", paths)
         self.assertIn("docs/example.md", paths)
-        self.assertEqual(classify(paths), {"ci": True, "container": True})
+        self.assertEqual(classify(paths), {"ci": True, "container": True, "metadata": True})
 
     def test_deleted_input_and_unusual_filename_are_retained(self):
         Path("vardrrunner/example.py").unlink()
-        self.write("unknown\nname.py", "changed\n")
+        unusual = "unknown\nname.py" if os.name == "posix" else "unknown name.py"
+        self.write(unusual, "changed\n")
         head = self.commit()
         paths = changed_paths("push", {"before": self.base, "after": head})
-        self.assertEqual(set(paths), {"vardrrunner/example.py", "unknown\nname.py"})
-        self.assertEqual(classify(paths), {"ci": True, "container": True})
+        self.assertEqual(set(paths), {"vardrrunner/example.py", unusual})
+        self.assertEqual(classify(paths), {"ci": True, "container": True, "metadata": True})
 
     def test_pr_uses_merge_base_instead_of_including_base_only_changes(self):
         self.git("checkout", "-qb", "prose-change")
@@ -118,7 +128,7 @@ class GitDiffTests(unittest.TestCase):
             "base": {"sha": base}, "head": {"sha": head},
         }})
         self.assertEqual(paths, ["docs/guide.md"])
-        self.assertEqual(classify(paths), {"ci": False, "container": False})
+        self.assertEqual(classify(paths), {"ci": False, "container": False, "metadata": False})
 
 
 if __name__ == "__main__":

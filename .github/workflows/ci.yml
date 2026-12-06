@@ -30,6 +30,16 @@ jobs:
       - name: Select checks from the complete change
         id: select
         run: python3 .github/scripts/ci_changes.py
+      - name: Verify wheel metadata, installed import and release inventory policy
+        if: steps.select.outputs.metadata == 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/metadata"
+          source "$RUNNER_TEMP/metadata/bin/activate"
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
+          python -m pip install --no-deps "$RUNNER_TEMP"/wheels/vardrrunner-*.whl
+          python -I -c 'import vardrrunner'
+          python -m pip install pytest PyYAML
+          python -m pytest tests/test_release_sbom_policy.py
 
   lint:
     name: Lint + types

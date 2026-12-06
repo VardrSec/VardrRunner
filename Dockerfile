@@ -200,8 +200,6 @@ ADD --checksum=sha256:d6868b85a03361f45be66a95bb49e9c12a37b41e1e377834631e63e6ae
 ADD --checksum=sha256:68fa62cffb974f4275641ce14c2e2d75739251f30e00e6a0900903b247d76a03 https://snapshot.debian.org/file/b95b0204a7ee243d4f972065328a89d492a42a44 libpcap_1.10.7.orig.tar.xz
 ADD --checksum=sha256:e2781d2daea2b4bfedc18fe7588a8e7a960c622eb786dfe5c23c756d08992c55 https://snapshot.debian.org/file/b787d6fd4cecf76ab8de5bc4c836e124bc22e4a9 libpcap_1.10.7.orig.tar.xz.asc
 ADD --checksum=sha256:22934aca1eebbed28e67b63d8c7198ab8978327ca1e2e0a25d8e490fb24c0362 https://snapshot.debian.org/file/62eb0fe1c49833b58db3d41519631fb87070fe03 libpcap_1.10.7-1.debian.tar.xz
-COPY Dockerfile /build/runner.Dockerfile
-COPY container/libpcap-source.txt /build/libpcap-source.txt
 RUN --network=none dpkg-source --no-check -x libpcap_1.10.7-1.dsc source
 WORKDIR /build/source
 RUN sed -i 's/debhelper-compat (= 14)/debhelper-compat (= 13)/' debian/control \
@@ -214,8 +212,10 @@ RUN --network=none mkdir -p /out/packages /out/source \
     && cp ../libpcap0.8t64_*.deb /out/packages/ \
     && debian/rules clean >> /tmp/package-build.log 2>&1 \
     && dpkg-source --build . >> /tmp/package-build.log 2>&1 \
-    && cp ../libpcap_*.dsc ../libpcap_*.tar.xz ../libpcap_*.asc ../libpcap_*.buildinfo ../libpcap_*.changes ../runner.Dockerfile ../libpcap-source.txt /out/source/ \
-    && chmod 0644 /out/source/* \
+    && cp ../libpcap_*.dsc ../libpcap_*.tar.xz ../libpcap_*.asc ../libpcap_*.buildinfo ../libpcap_*.changes /out/source/
+COPY Dockerfile /out/source/runner.Dockerfile
+COPY container/libpcap-source.txt /out/source/libpcap-source.txt
+RUN chmod 0644 /out/source/* \
     && cd /out/source && sha256sum ./* > SHA256SUMS
 
 FROM scratch AS libpcap-source-delivery

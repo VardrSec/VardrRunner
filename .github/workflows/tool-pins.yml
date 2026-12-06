@@ -11,6 +11,7 @@ on:
     paths:
       - vardrrunner/tool_manifest.json
       - scripts/pin_tools.py
+      - .github/workflows/tool-pins.yml
 
 permissions:
   contents: read
