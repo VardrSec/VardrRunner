@@ -58,6 +58,7 @@ jobs:
         id: cache
         if: github.event_name != 'workflow_dispatch' || !inputs.clean
         continue-on-error: true
+        timeout-minutes: 5
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ runner.temp }}/runner-build-cache
@@ -287,6 +288,7 @@ jobs:
       - name: Save source-build cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.export-cache.outcome == 'success' && steps.export-cache.outputs.ready == 'true'
         continue-on-error: true
+        timeout-minutes: 5
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ runner.temp }}/runner-build-cache
