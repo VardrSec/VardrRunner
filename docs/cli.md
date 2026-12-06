@@ -1,12 +1,12 @@
 # VardrRunner — CLI Reference
 
-Standalone workspaces and the explicitly approved native consumers are
-development capabilities. [Finite Recon](finite-recon.md) is an explicit
-`workspace authorize --profile recon` selection; Gate remains the default.
-The original Recon /1 projection stays dormant. Full/Mapless component pins and
-installed qualification remain separate from source implementation.
-Windows database/ancestor replacement pins and canonical WAL reads are implemented;
-POSIX pathname replacement and SQLite snapshot non-mutation remain open safety gates.
+Standalone workspaces support explicitly approved native execution.
+[Finite Recon](finite-recon.md) is selected with
+`workspace authorize --profile recon`; Gate remains the default.
+The original Recon /1 projection does not support execution. Support for
+source capabilities depends on the installed component revisions and platform.
+Windows database/ancestor replacement protection and canonical WAL reads are implemented;
+POSIX pathname replacement and SQLite snapshot non-mutation are not qualified.
 Read-only SQLite access is not a strict filesystem non-mutation guarantee.
 Use the distribution's [Full installation](https://github.com/VardrSec/VardrSec/blob/main/docs/installation.md)
 or [Mapless walkthrough](https://github.com/VardrSec/VardrSec/blob/main/docs/mapless.md)
@@ -1343,12 +1343,12 @@ inconclusive assessments. Local private-target opt-in remains required.
 ## Authorization file interface
 
 `python -m vardrrunner.authorization --help` exposes separate opt-in `plan`,
-`approve`, `state`, `issue` and `validate` prototypes. Install the optional
+`approve`, `state`, `issue` and `validate` contract utilities. Install the optional
 `authorization` extra for Ed25519 signing/verification. Every file and journal
 path is explicit; approval requires a terminal and operator review. Validation
 does not run a tool. No approval command is exposed through MCP, and this module
 does not enable a worker or change `vardrrunner` command behavior.
-See the [contract specification](contracts/README.md) before using the prototype.
+See the [contract specification](contracts/README.md) before using these utilities.
 The native Windows `workspace gate` consumer above calls the shared guarded
 runtime. The file interface itself never executes a tool; other guarded library
 adapters are not general CLI execution paths. Guarded execution requires the

@@ -2,8 +2,8 @@
 
 The schemas describe decoded payloads/envelopes; signature, time, scope, plan
 recompilation, grants and durable-state checks are additional mandatory rules.
-This opt-in reference prototype does not change installed queue enforcement.
-See the [threat model](threat-model.md) for trust bootstrap/rotation, G05/G13 and
+The opt-in file-based reference utilities do not change installed queue enforcement.
+See the [threat model](threat-model.md) for trust bootstrap, rotation and
 the limits of the initial enforcement profile.
 
 - An approval signs a complete context, including execution count, scope, limits
@@ -42,7 +42,7 @@ reads and reset: at most 14 logical dispatches. No network is needed for conform
 Use `python -m vardrrunner.authorization --help`. `plan` binds an explicit binary;
 `approve` requires a terminal and explicit review; `issue` requires an explicit
 journal/control context; `validate` never executes targets. `state` is a trusted
-local prototype operation, not a queue endpoint. No existing CLI/MCP command changes.
+local file-based operation, not a queue endpoint. No existing CLI/MCP command changes.
 Tests alone may inject simulated verified managed status; the file interface refuses
 it. File validation alone does not provide a live lease, cancellation or execution authority.
 

@@ -1,4 +1,4 @@
-# Container packaging (development)
+# Container packaging
 
 The VardrSec Compose distribution uses a Linux Runner container. Native
 installation remains supported, especially for host VPNs, OS keychains and tools
@@ -8,8 +8,8 @@ For a complete installation, follow the distribution's
 [Full guide](https://github.com/VardrSec/VardrSec/blob/main/docs/installation.md)
 or [Mapless guide](https://github.com/VardrSec/VardrSec/blob/main/docs/mapless.md).
 Those paths select compatible component pins, retain installation state and handle
-trust or standalone issuer custody. The component-only builds below are for
-development; they are not an alternate installation or update procedure.
+trust or standalone issuer custody. The component-only builds below are for contributors and are not an alternate
+installation or update procedure.
 
 Run the build examples below with a Docker builder targeting `linux/amd64`.
 The core and toolkit images both use amd64 glibc packages.

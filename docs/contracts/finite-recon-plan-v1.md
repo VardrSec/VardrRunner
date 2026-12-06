@@ -1,4 +1,4 @@
-# Dormant finite recon plan v1
+# Finite Recon plan v1 (non-executable)
 
 Discriminators: `schema = vardr.finite-recon-plan/1`,
 `profile = finite-dns-http/1`, `runtime = unsupported`.

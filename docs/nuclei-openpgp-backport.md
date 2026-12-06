@@ -1,6 +1,7 @@
-# Nuclei OpenPGP backport provenance
+# go-github OpenPGP backport provenance
 
-This image-only change preserves Nuclei v3.11.1 and go-github's v30 API generation.
+This source backport preserves go-github's v30 API generation. It was first used
+in the Nuclei v3.11.1 image build; Nuclei is no longer bundled in the toolkit.
 It replaces the deprecated `golang.org/x/crypto/openpgp` import in go-github's
 commit-signing implementation with `github.com/ProtonMail/go-crypto/openpgp`
 v1.5.2. A nil primary/private key is rejected before invoking signing. No
@@ -9,7 +10,7 @@ The signing entity's Go package type changes: this is a bounded compatibility
 backport, not an unchanged upstream module or general-purpose SDK release.
 
 DNSx, HTTPx and Naabu also consume this exact go-github revision. Their image
-builds now reuse the same verified source backport and run the signing checks
+builds reuse the same verified source backport and run the signing checks
 against each tool's actual module graph. Each binary retains its own original
 and modified source, license, module metadata and test receipt. Merely moving
 the deprecated implementation into a separate module is not a remediation.
@@ -88,6 +89,6 @@ must never be used as one. The bounded compatibility tests require its rejection
 
 Only the exact historical commit/file/rule/line fingerprint is recorded in
 `.gitleaksignore`. Full all-refs history scanning remains unchanged. No path,
-rule, wildcard, future finding, or different key is exempted. This candidate
+rule, wildcard, future finding, or different key is exempted. The source preparation helper
 reconstructs the unchanged fixture from the checksum-pinned upstream archive
 rather than embedding its bytes in the source manifest.
