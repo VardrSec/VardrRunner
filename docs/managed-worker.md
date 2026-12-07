@@ -49,9 +49,7 @@ testing but do not replace the fixed reviewed container profile.
 The entrypoint requires the actual lifecycle-owner connection before discovering
 or claiming work. A public admission file, environment variable or boolean cannot
 enable Linux controlled execution. The live owner must match the admitted startup
-nonce and runtime identity. See [support limits](limitations.md)
-for the approved development direction, privilege transition and remaining proof
-obligations.
+nonce and runtime identity. See the [support limits](limitations.md) for supported platforms.
 
 The worker uses the existing configured HTTPS Map origin and enrolled API key.
 Reference trust is read through `authorization.documents.read_anchors`; the worker
