@@ -293,3 +293,25 @@ jobs:
         with:
           path: ${{ runner.temp }}/runner-build-cache
           key: ${{ runner.os }}-runner-build-v1-${{ hashFiles('Dockerfile', '.dockerignore', 'container/**', 'pyproject.toml', 'vardrrunner/tool_manifest.json', '.github/workflows/container.yml') }}
+
+  result:
+    name: Container result
+    if: always()
+    needs: [changes, container]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify selected checks
+        env:
+          SELECTION_RESULT: ${{ needs.changes.result }}
+          SELECTED: ${{ needs.changes.outputs.container }}
+          CONTAINER: ${{ needs.container.result }}
+        run: |
+          echo "Selection: $SELECTION_RESULT ($SELECTED); container: $CONTAINER"
+          [[ "$SELECTION_RESULT" == success ]]
+          case "$SELECTED" in
+            true) expected=success ;;
+            false) expected=skipped ;;
+            *) exit 1 ;;
+          esac
+          [[ "$CONTAINER" == "$expected" ]]

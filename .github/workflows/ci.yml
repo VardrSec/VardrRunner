@@ -101,3 +101,29 @@ jobs:
           python -m pip install --upgrade pip pip-audit
           pip install -e .
           pip-audit
+
+  result:
+    name: CI result
+    if: always()
+    needs: [changes, lint, test, security]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify selected checks
+        env:
+          SELECTION_RESULT: ${{ needs.changes.result }}
+          SELECTED: ${{ needs.changes.outputs.ci }}
+          LINT: ${{ needs.lint.result }}
+          TESTS: ${{ needs.test.result }}
+          AUDIT: ${{ needs.security.result }}
+        run: |
+          echo "Selection: $SELECTION_RESULT ($SELECTED); lint: $LINT, test: $TESTS, security: $AUDIT"
+          [[ "$SELECTION_RESULT" == success ]]
+          case "$SELECTED" in
+            true) expected=success ;;
+            false) expected=skipped ;;
+            *) exit 1 ;;
+          esac
+          [[ "$LINT" == "$expected" ]]
+          [[ "$TESTS" == "$expected" ]]
+          [[ "$AUDIT" == "$expected" ]]
