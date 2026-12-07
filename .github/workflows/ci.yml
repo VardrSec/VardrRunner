@@ -111,3 +111,29 @@ jobs:
           python -m pip install --upgrade pip pip-audit
           pip install -e .
           pip-audit
+
+  result:
+    name: CI result
+    if: always()
+    needs: [changes, lint, test, security]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify selected jobs
+        env:
+          SELECTOR_RESULT: ${{ needs.changes.result }}
+          SELECT_CI: ${{ needs.changes.outputs.ci }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          SECURITY_RESULT: ${{ needs.security.result }}
+        run: |
+          test "$SELECTOR_RESULT" = success
+          check_job() {
+            case "$2:$3" in
+              true:success|false:skipped) return 0 ;;
+              *) echo "::error::$1 selection='$2' result='$3'"; return 1 ;;
+            esac
+          }
+          check_job lint "$SELECT_CI" "$LINT_RESULT"
+          check_job test "$SELECT_CI" "$TEST_RESULT"
+          check_job security "$SELECT_CI" "$SECURITY_RESULT"

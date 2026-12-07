@@ -8,16 +8,7 @@ For a complete installation, follow the distribution's
 [Full guide](https://github.com/VardrSec/VardrSec/blob/main/docs/installation.md)
 or [Mapless guide](https://github.com/VardrSec/VardrSec/blob/main/docs/mapless.md).
 Those paths select compatible component pins, retain installation state and handle
-trust or standalone issuer custody. The component-only builds below are for
-contributors, not a separate installation or update procedure.
-
-Run the build examples below with a Docker builder targeting `linux/amd64`.
-The core and toolkit images both use amd64 glibc packages.
-
-```sh
-docker build -t vardrrunner:local .
-docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges vardrrunner:local
-```
+trust or standalone issuer custody.
 
 The default command prints help and exits. The image runs as UID/GID 10001 and
 contains the Runner CLI only: no Gate or scanning binaries, browser, wordlists or
@@ -67,12 +58,6 @@ UID/GID 10001 ownership. Container removal preserves the named volume; explicit
 volume deletion destroys the stored state and evidence.
 
 ## Tool-enabled target
-
-Supply a separate Gate source checkout at the distribution's tested commit:
-
-```sh
-docker build --target toolkit --build-context gate=/path/to/pinned-gate -t vardrrunner:toolkit .
-```
 
 The default `core` target remains CLI-only and needs no Gate context. `toolkit`
 compiles Gate and retains eight managed tools. Nuclei is separately operator-installed.
@@ -163,16 +148,6 @@ honestly reports that supplied binary as an unverified PATH copy. A failed manag
 receipt remains an error and never falls back. The operator owns the binary's
 provenance, notices and updates. Optional container Nuclei is not qualified by the
 default toolkit checks; no scan runs merely by mounting it.
-
-### Go source download reliability
-
-Go source-build stages set `GODEBUG=http2client=0` so module-proxy and checksum-database
-requests use HTTPS over HTTP/1.1. Repeated independent CI builds hit upstream HTTP/2
-`INTERNAL_ERROR` streams at both services. The proxy remains `https://proxy.golang.org`,
-the public checksum database stays enabled, and TLS verification is unchanged. Every
-source receipt and binary hash is still checked. The setting belongs only to builders;
-the runtime image does not inherit it, so tools retain their HTTP/2 support. Container
-CI verifies that the final toolkit has no `GODEBUG` environment override.
 
 ## Explicit MCP review sessions
 
