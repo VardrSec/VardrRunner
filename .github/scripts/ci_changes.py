@@ -8,7 +8,9 @@ from pathlib import Path
 
 
 def classify(paths):
-    selected = {"ci": False, "container": False}
+    if not paths:
+        return {"ci": True, "container": True, "metadata": True}
+    selected = {"ci": False, "container": False, "metadata": False}
     for path in paths:
         # Contract JSON under docs/ is executable input, not prose. README.md is
         # copied into the package/image, and container/** includes source evidence.
@@ -16,8 +18,15 @@ def classify(paths):
             path.startswith("docs/") and path.endswith(".md")
         ):
             continue
+        if path in {"README.md", ".github/workflows/release.yml"}:
+            selected["metadata"] = True
+            continue
+        if path in {".github/dependabot.yml", ".gitleaksignore", ".github/workflows/secrets.yml",
+                    ".github/workflows/tool-pins.yml", ".gitignore"}:
+            continue
         selected["ci"] = True
         if path == ".github/workflows/ci.yml":
+            selected["metadata"] = True
             continue
         if path.startswith("tests/test_") and path.endswith(".py") and path != (
             "tests/test_egress_packets.py"
@@ -26,7 +35,7 @@ def classify(paths):
         # Unknown paths deliberately select the container too. Its real inputs
         # include runtime code, Dockerfiles, manifests, source patches, and the
         # tests/container_* helpers and egress fixture invoked by the workflow.
-        selected["container"] = True
+        selected["container"] = selected["metadata"] = True
     return selected
 
 
@@ -58,7 +67,7 @@ def select(event_name, event):
         return classify(changed_paths(event_name, event))
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"::notice::Running complete checks: {error}")
-        return {"ci": True, "container": True}
+        return {"ci": True, "container": True, "metadata": True}
 
 
 def main():
@@ -67,7 +76,7 @@ def main():
         selected = select(os.environ.get("GITHUB_EVENT_NAME"), event)
     except (KeyError, OSError, ValueError):
         print("::notice::Event data unavailable; running complete checks")
-        selected = {"ci": True, "container": True}
+        selected = {"ci": True, "container": True, "metadata": True}
     output = "".join(f"{name}={str(value).lower()}\n" for name, value in selected.items())
     print(output, end="")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:

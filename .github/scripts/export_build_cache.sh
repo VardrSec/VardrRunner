@@ -59,4 +59,5 @@ if [[ ! -f "$export_dir/index.json" ]] || (( $(du -sb "$export_dir" | cut -f1) >
 fi
 rm -rf "$cache_dir"
 mv "$export_dir" "$cache_dir"
+echo "Prepared $(du -sb "$cache_dir" | cut -f1) bytes of build cache in ${SECONDS}s."
 echo 'ready=true' >> "$GITHUB_OUTPUT"
