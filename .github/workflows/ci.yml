@@ -67,7 +67,7 @@ jobs:
 
   test:
     name: Tests (${{ matrix.os }} / py${{ matrix.python }})
-    needs: [changes, lint]
+    needs: changes
     if: needs.changes.outputs.ci == 'true'
     strategy:
       fail-fast: false
