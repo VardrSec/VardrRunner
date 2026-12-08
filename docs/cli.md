@@ -301,15 +301,16 @@ An unreachable registry is a warning, never a failure. Nothing is installed.
 ---
 
 ## `doctor`
-Deep preflight before running scans — *"validate this machine."* Unlike `status`, `doctor`
-is built for scripts: it **exits 0 only when the runner is healthy enough to work**, exits
-non-zero on any actionable failure, and prints a remediation hint per problem.
+`doctor` checks Runner prerequisites and prints remediation hints. It exits 0
+when the selected checks have no failures. Execution readiness and authorization
+are checked separately for the intended workflow.
 
 ```bash
 vardrrunner doctor                                         # inspect this Runner
 vardrrunner doctor --json                                  # machine-readable report
 vardrrunner doctor --production                            # strict health profile
 vardrrunner doctor --platform --offline --json              # Map readiness, no release discovery
+vardrrunner doctor --standalone --offline --json            # Local checks only
 ```
 
 Checks: installed version against the latest release, credential source (env vs file), backend URL validity (HTTPS), config-file
@@ -337,13 +338,16 @@ echoed. Default doctor runs do not call `/ready`, preserving older Map support.
 
 This checks database connectivity and the reported Alembic revision marker, not
 every table, UI availability, installation-version compatibility or successful
-scan execution. The Map status UI and Compose distribution remain separate work.
-Diagnostics never apply migrations, repair the platform or run queued jobs.
+scan execution. Map displays backend readiness in Settings. Use `vardrsec doctor` for distribution
+prerequisites. Runner diagnostics never apply migrations, repair the platform or
+run queued jobs.
 
 `--production` additionally treats plaintext credentials as a failure, raises disk
 thresholds to 1 GiB minimum / 5 GiB warning, verifies the execution journal and stable
 identity. JSON output includes
-`"profile": "standard" | "production"`.
+`"profile": "standard" | "production" | "standalone" | "standalone-production"`.
+`--standalone` checks Runner without Map credentials or API calls and cannot be
+combined with `--platform`.
 
 ---
 

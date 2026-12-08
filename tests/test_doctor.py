@@ -222,7 +222,8 @@ def test_text_report_uses_symbols_when_supported(monkeypatch, capsys):
     monkeypatch.setattr(doctor, "_symbols_supported", lambda: True)
     doctor._print_text([Check("disk", Health.OK, "fine")], [], [])
     out = capsys.readouterr().out
-    assert "✓ disk" in out and "All checks passed — ready" in out
+    assert "✓ disk" in out and "All checks passed." in out
+    assert "ready for scan execution" not in out
 
 
 @pytest.mark.parametrize(
