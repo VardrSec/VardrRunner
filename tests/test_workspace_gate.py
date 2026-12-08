@@ -237,6 +237,68 @@ def test_additive_cli_reaches_the_standalone_consumer_without_map(journey):
     assert len(f.calls) == 1 and consumed(f) == 2
 
 
+def test_standalone_cli_retains_failed_identity_preflight(journey, monkeypatch):
+    from typer.testing import CliRunner
+
+    from vardrrunner.cli import app
+
+    f = journey
+    preflight = [
+        {
+            "identity_id": "owner",
+            "status": "failed",
+            "reason": "credential_rejected",
+            "status_code": 401,
+        },
+        {
+            "identity_id": "reader",
+            "status": "passed",
+            "reason": "identity_verified",
+            "status_code": 200,
+        },
+    ]
+    secret = "synthetic-preflight-secret"
+    monkeypatch.setenv("NM1_OWNER", secret)
+
+    def run_gate(job, output, **kwargs):
+        assert job["config"]["test_case"]["identities"][0]["credential"]["value"] == secret
+        output.write_text(json.dumps({"preflight": preflight, "executions": [], "findings": []}))
+        return 3
+
+    monkeypatch.setattr(runtime.handlers.VardrGateHandler, "execute", REAL_GATE_EXECUTE)
+    launch = MagicMock(side_effect=run_gate)
+    monkeypatch.setattr(runner, "run_vardrgate", launch)
+    args = ["workspace", "gate", f.workspace.workspace_id]
+    for name, path in {**f.paths, "output": f.output}.items():
+        args.extend(["--" + name, str(path)])
+
+    result = CliRunner().invoke(app, args)
+
+    assert result.exit_code == 1, result.output
+    assert '"status": "failed"' in result.output
+    assert "Identity preflight failed" in result.output
+    assert secret not in result.output
+    record = f.journal.list()[0]
+    assert record.phase == Phase.FAILED and record.status == "failed" and record.pid is None
+    assert record.failure_category == "tool_failed"
+    assert record.failure_reason == (
+        "Identity preflight failed; review credentials and principal metadata before a new job"
+    )
+    artifact = f.output / "vardrgate_result.json"
+    report = json.loads(artifact.read_bytes())
+    assert report["preflight"] == preflight
+    assert report["case_hash"] == f.values["plan"]["case_hash"]
+    assert Path(record.artifact_path) == artifact
+    assert record.artifact_sha256 == digest(artifact.read_bytes())
+    manifest = json.loads(Path(record.manifest_path).read_bytes())
+    assert manifest["artifact_sha256"] == record.artifact_sha256
+    assert manifest["failure_reason"] == record.failure_reason
+    assert consumed(f) == 2
+    with pytest.raises(typer.Exit):
+        invoke(f, output=f.tmp / "replay")
+    launch.assert_called_once()
+
+
 @pytest.mark.parametrize(
     "kind",
     [

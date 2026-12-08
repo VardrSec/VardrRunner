@@ -21,6 +21,8 @@ from vardrrunner.authorization.plan import PROFILE, origin
 from vardrrunner.authorization.recon_plan import RUNTIME_PROFILE
 from vardrrunner.authorization.recon_runtime import execute_recon, qualified_tools
 from vardrrunner.authorization.runtime import execute_gate
+from vardrrunner.errors import FailureCategory
+from vardrrunner.handlers import VardrGateHandler
 from vardrrunner.journal import Journal, Phase, RunRecord, utc_now
 from vardrrunner.workspaces import Workspaces, validate_id
 
@@ -37,6 +39,7 @@ def run(
     execution: Path,
     trust: Path,
     output: Path,
+    export: Path | None = None,
     provisioned_issuer: bool = False,
     allow_recon: bool = False,
 ) -> RunRecord:
@@ -184,18 +187,23 @@ def run(
             )
         journal.transition(record.run_id, Phase.EXECUTING, pid=None)
         journal.attach_artifact(record.run_id, output_file)
-        finished = journal.finish(record.run_id, Phase.DONE, status="done")
-        console.print_json(
-            json.dumps(
-                {
-                    "run_id": finished.run_id,
-                    "workspace_id": workspace_id,
-                    "artifact_sha256": finished.artifact_sha256,
-                    "status": "done",
-                }
-            )
+        completion_error = None if recon else VardrGateHandler().completion_error(output_file)
+        finished = journal.finish(
+            record.run_id,
+            Phase.FAILED if completion_error else Phase.DONE,
+            status="failed" if completion_error else "done",
+            failure_category=FailureCategory.TOOL_FAILED.value if completion_error else None,
+            failure_reason=completion_error,
         )
-        return finished
+        summary = {
+            "run_id": finished.run_id,
+            "workspace_id": workspace_id,
+            "artifact_sha256": finished.artifact_sha256,
+            "status": finished.status,
+        }
+        if finished.failure_reason:
+            summary["failure_reason"] = finished.failure_reason
+        console.print_json(json.dumps(summary))
     except execution_control.ExecutionStopped as stopped:
         if journal is not None and record is not None:
             _retain_pid(journal, record.run_id, stopped.pid)
@@ -218,6 +226,14 @@ def run(
             "[red]Standalone execution refused or incomplete; retain local evidence.[/red]"
         )
         raise typer.Exit(1) from None
+
+    if export is not None:
+        from vardrrunner.commands import audit
+
+        audit.export_run(finished.run_id, export)
+    if completion_error:
+        raise typer.Exit(1)
+    return finished
 
 
 def _local_control(
