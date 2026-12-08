@@ -491,17 +491,15 @@ def _print_text(checks: list[Check], failed: list[Check], warned: list[Check]) -
     if failed:
         console.print(
             f"[red]{'✗' if fancy else 'FAIL'} {len(failed)} failure(s)[/red], "
-            f"[yellow]{len(warned)} warning(s)[/yellow] {dash} not ready for scan execution."
+            f"[yellow]{len(warned)} warning(s)[/yellow] {dash} resolve the failed checks."
         )
     elif warned:
         console.print(
             f"[yellow]{'!' if fancy else 'WARN'} {len(warned)} warning(s)[/yellow] {dash} "
-            "usable, but review the items above."
+            "review the items above."
         )
     else:
-        console.print(
-            f"[green]{'✓' if fancy else 'OK'} All checks passed {dash} ready for scan execution.[/green]"
-        )
+        console.print(f"[green]{'✓' if fancy else 'OK'} All checks passed.[/green]")
 
 
 def run_doctor(

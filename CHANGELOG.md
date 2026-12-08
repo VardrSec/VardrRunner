@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Clarify standalone use in CLI help and describe Doctor results as prerequisite checks.
+
 - Bind plaintext API keys to their saved Map URL so switching instances or
   deployment paths requires a credential for the selected destination.
 

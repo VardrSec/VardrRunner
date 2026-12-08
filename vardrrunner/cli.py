@@ -66,7 +66,7 @@ _MAX_TARGETS_HELP = "Abort if resolved targets exceed this count (0 disables the
 
 app = typer.Typer(
     name="vardrrunner",
-    help="Local runner for VardrMap. Runs tools locally, uploads results to your VardrMap instance.",
+    help="Run tools and manage evidence locally. Connected commands exchange jobs and results with VardrMap.",
     # A bare `vardrrunner` opens the console in a terminal and prints help elsewhere;
     # `_startup_cleanup` decides which, so Typer must not answer it first.
     no_args_is_help=False,
