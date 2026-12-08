@@ -475,8 +475,12 @@ def worker_bootstrap_state(
         ..., "--identity", help="Explicit absolute existing Runner identity"
     ),
     runner_id: str = typer.Option(..., "--runner-id", help="Expected canonical Runner UUID"),
+    selected_job_capability: bool = typer.Option(False, "--selected-job-capability", hidden=True),
 ) -> None:
     """Inspect an installed journal before the first managed worker, offline."""
+    if selected_job_capability:
+        typer.echo('{"schema":"vardr.worker-selected-job-admission/1"}')
+        return
     worker_audit_cmd.worker_bootstrap_state(journal=journal, identity=identity, runner_id=runner_id)
 
 

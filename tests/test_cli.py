@@ -1268,6 +1268,26 @@ def test_worker_bootstrap_state_routes_only_three_explicit_strings_without_clean
     cleanup.assert_not_called()
 
 
+def test_selected_job_capability_probe_does_not_open_the_journal():
+    with patch("vardrrunner.commands.worker_audit.worker_bootstrap_state") as inspect:
+        result = runner.invoke(
+            app,
+            [
+                "worker-bootstrap-state",
+                "--journal",
+                "not-opened.sqlite3",
+                "--identity",
+                "not-opened.json",
+                "--runner-id",
+                "11111111-1111-4111-8111-111111111111",
+                "--selected-job-capability",
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == '{"schema":"vardr.worker-selected-job-admission/1"}'
+    inspect.assert_not_called()
+
+
 def test_worker_reconcile_routes_only_six_explicit_strings_without_cleanup():
     selected = {
         "journal": "journal.sqlite3",
