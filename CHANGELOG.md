@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Enforce an exact signed managed job selection at the worker claim boundary.
+
 - Clarify standalone use in CLI help and describe Doctor results as prerequisite checks.
 
 - Bind plaintext API keys to their saved Map URL so switching instances or
