@@ -45,44 +45,16 @@ replacements remain rejected. The installed receipt explicitly records the
 local source patch and source hash; it does not invent an upstream `h1` checksum
 for modified code. These hashes are integrity checks, not signatures.
 
-## Tests and limitations
+## Build verification
 
-Each bundled consumer's build runs the bounded signing tests against its
-**final selected module graph**, retaining JSON test events. The historical
-Nuclei build additionally exercised its GitService tests. The historical
-2019 signing fixture expired in 2021. The valid-key roundtrip therefore uses a
-fresh generated key, while a separate test requires the historical expired key
-to be rejected under the maintained library's default policy. The installer
-requires the valid signed-commit, fresh crypto roundtrip and expired-key tests
-to pass, along with a successful package result and no failing events.
+Each bundled consumer runs the signing tests against its final module graph.
+The installer requires signed-commit verification, a fresh-key roundtrip,
+rejection of the expired upstream fixture, and a successful package result.
 
-Qualification is limited to the exact consumer and its tested module graph.
-The historical Nuclei checks do not establish runtime template behavior.
-These tests do not prove universal compatibility, external scan behavior or
-byte-reproducible Go binaries.
-The source archive is reproducible; build-time keys and test timestamps are not.
-No advisory ignore list or scanner suppression is introduced. A newly built
-exact-image vulnerability scan remains necessary before release disposition.
+### Upstream signing fixture
 
-### Broader legacy SDK suite is not green
-
-The full old go-github package suite was also attempted and is **not** claimed
-passing on the new compiler. `TestRepositoriesService_GetContents_DirectoryWithSpaces`
-uses a ServeMux pattern containing spaces rejected by the current Go runtime.
-A diagnostic rerun with the test-only legacy mux setting
-`GODEBUG=httpmuxgo121=1` advanced to `TestNewRequest_invalidJSON`, whose expected
-`UnsupportedTypeError` for a nil `map[interface{}]interface{}` field no longer
-matches current `encoding/json` behavior (null encoding). An unmodified v30.1.0 source baseline against the same main dependency graph
-reproduced both failures. Neither legacy test
-was changed to conceal these failures. The compatibility setting is not enabled
-in the image or required by the bounded signing tests. These findings limit the
-qualification to the reported signing tests and successful exact-consumer build;
-they are not a blanket SDK compatibility claim.
-
-### Reviewed historical secret-scan fixture
-
-The full all-refs Gitleaks scan identified one public upstream `testGPGKey`
-fixture copied into a historical source manifest. The 3,525-byte armored block is byte-identical to
+The historical source manifest included the public upstream `testGPGKey`
+fixture. The 3,525-byte armored block is byte-identical to
 [upstream v30.1.0](https://github.com/google/go-github/blob/371b0007be89061b4cf899dc2083dd08e3912c14/github/git_commits_test.go),
 SHA256 `83a86feece381d0bcb74be3c36914510e03188b81a34c3559fc56e65e1941cdd`.
 This public test key expired in 2021; it is not an operational credential and

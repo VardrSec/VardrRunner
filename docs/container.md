@@ -205,9 +205,6 @@ For each binary, use its `build-info.txt` to identify the linked module paths an
 versions, then match them to notices retained in that image. A notice in another
 tool's archive can cover the same module at the same version.
 
-The earlier toolkit bundled Nuclei. Its Censys dependency is documented in the
-[historical notice review](https://github.com/VardrSec/VardrRunner/blob/e19ed1ff14a301e7b52647112ad38a7184bb1846/docs/linked-go-notice-review.md).
-
 ## Toolkit libpcap source
 
 The toolkit retains Naabu and upgrades its dynamically linked libpcap runtime
