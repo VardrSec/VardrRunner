@@ -31,28 +31,44 @@ if (( $(free_bytes) < max_bytes + reserve_bytes )); then
   exit 0
 fi
 
-# Reuse the builder already used for both verified images. mode=max keeps the
-# native source-build stages that inline/final-image caches would omit.
-docker buildx build --target toolkit --build-context gate=./.gate-source \
-  --cache-to "type=local,dest=$export_dir,mode=max,ignore-error=true" \
-  --output type=cacheonly . &
-export_pid=$!
-while kill -0 "$export_pid" 2>/dev/null; do
-  cache_bytes=0
-  if [[ -d "$export_dir" ]]; then
-    cache_bytes=$(du -sb "$export_dir" | cut -f1)
-  fi
-  if (( cache_bytes > max_bytes || $(free_bytes) < reserve_bytes )); then
-    echo '::notice::Discarding optional cache export: size or disk budget reached'
+# Export the two dominant native stages, not the full toolkit's intermediate
+# compiler and module trees. Tags share blobs in one bounded OCI store.
+# Both targets already ran during the verified core build.
+for stage in openssl-build glibc-build; do
+  docker buildx build --progress plain --target "$stage" \
+    --cache-to "type=local,dest=$export_dir,tag=$stage,mode=min,compression=zstd" \
+    --output type=cacheonly . &
+  export_pid=$!
+  while kill -0 "$export_pid" 2>/dev/null; do
+    cache_bytes=0
+    if [[ -d "$export_dir" ]]; then
+      cache_bytes=$(du -sb "$export_dir" | cut -f1)
+    fi
+    if (( cache_bytes > max_bytes || $(free_bytes) < reserve_bytes )); then
+      echo '::notice::Discarding optional cache export: size or disk budget reached'
+      exit 0
+    fi
+    sleep 2
+  done
+  if ! wait "$export_pid"; then
+    echo "::notice::Optional $stage cache export failed; verified images are unaffected"
     exit 0
   fi
-  sleep 2
+  export_pid=""
+  if [[ ! -f "$export_dir/index.json" ]] || (( $(du -sb "$export_dir" | cut -f1) > max_bytes )); then
+    echo '::notice::Skipping incomplete or oversized cache'
+    exit 0
+  fi
 done
-if ! wait "$export_pid"; then
-  echo '::notice::Optional cache export failed; verified images are unaffected'
-  exit 0
-fi
-export_pid=""
+# Never publish a store missing either selected stage.
+for stage in openssl-build glibc-build; do
+  if ! jq -er --arg stage "$stage" \
+      '[.manifests[] | select(.annotations["org.opencontainers.image.ref.name"] == $stage) | .digest]
+       | select(length == 1) | .[0] | select(test("^sha256:[0-9a-f]{64}$"))' "$export_dir/index.json" >/dev/null; then
+    echo '::notice::Skipping cache with incomplete stage index'
+    exit 0
+  fi
+done
 if [[ ! -f "$export_dir/index.json" ]] || (( $(du -sb "$export_dir" | cut -f1) > max_bytes )); then
   echo '::notice::Skipping incomplete or oversized cache'
   exit 0
