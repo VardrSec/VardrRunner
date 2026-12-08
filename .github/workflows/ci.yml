@@ -7,9 +7,44 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    name: Select relevant checks
+    runs-on: ubuntu-latest
+    outputs:
+      ci: ${{ steps.select.outputs.ci }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify change selection
+        run: python3 .github/scripts/test_ci_changes.py
+      - name: Select checks from the complete change
+        id: select
+        run: python3 .github/scripts/ci_changes.py
+      - name: Verify wheel metadata, installed import and release inventory policy
+        if: steps.select.outputs.metadata == 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/metadata"
+          source "$RUNNER_TEMP/metadata/bin/activate"
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
+          python -m pip install "$RUNNER_TEMP"/wheels/vardrrunner-*.whl
+          python -I -c 'import vardrrunner'
+          python -m pip install pytest PyYAML
+          python -m pytest tests/test_release_sbom_policy.py
+
   lint:
     name: Lint + types
+    needs: changes
+    if: needs.changes.outputs.ci == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -32,11 +67,12 @@ jobs:
 
   test:
     name: Tests (${{ matrix.os }} / py${{ matrix.python }})
-    needs: lint
+    needs: [changes, lint]
+    if: needs.changes.outputs.ci == 'true'
     strategy:
       fail-fast: false
       # Tool installs, the OS keychain and file paths differ per OS, so we run the
-      # full matrix on Linux and smoke the other OSes on the prod runtime.
+      # full suite on every supported Linux runtime and on the native OSes.
       matrix:
         include:
           - { os: ubuntu-latest, python: "3.10" }
@@ -62,6 +98,8 @@ jobs:
 
   security:
     name: Dependency audit
+    needs: changes
+    if: needs.changes.outputs.ci == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -73,3 +111,29 @@ jobs:
           python -m pip install --upgrade pip pip-audit
           pip install -e .
           pip-audit
+
+  result:
+    name: CI result
+    if: always()
+    needs: [changes, lint, test, security]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify selected jobs
+        env:
+          SELECTOR_RESULT: ${{ needs.changes.result }}
+          SELECT_CI: ${{ needs.changes.outputs.ci }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          SECURITY_RESULT: ${{ needs.security.result }}
+        run: |
+          test "$SELECTOR_RESULT" = success
+          check_job() {
+            case "$2:$3" in
+              true:success|false:skipped) return 0 ;;
+              *) echo "::error::$1 selection='$2' result='$3'"; return 1 ;;
+            esac
+          }
+          check_job lint "$SELECT_CI" "$LINT_RESULT"
+          check_job test "$SELECT_CI" "$TEST_RESULT"
+          check_job security "$SELECT_CI" "$SECURITY_RESULT"
