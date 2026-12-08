@@ -394,7 +394,7 @@ def execute(
     workspace_id: str, *, authorization: Path, output: Path, export: Path | None = None
 ) -> None:
     """Execute the public bundle through the existing native consumer, then export."""
-    from vardrrunner.commands import audit, workspace_gate
+    from vardrrunner.commands import workspace_gate
 
     try:
         directory = authorization.expanduser().resolve(strict=True)
@@ -411,12 +411,11 @@ def execute(
     from vardrrunner.authorization.recon_plan import RUNTIME_PROFILE
 
     recon = read_document(paths["plan"]).get("profile") == RUNTIME_PROFILE
-    finished = workspace_gate.run(
+    workspace_gate.run(
         workspace_id,
         **paths,
         output=output,
+        export=export,
         provisioned_issuer=True,
         allow_recon=recon,
     )
-    if export is not None:
-        audit.export_run(finished.run_id, export)
