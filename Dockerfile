@@ -73,6 +73,7 @@ RUN apt-get -o APT::Update::Error-Mode=any update \
         libc-bin=2.41-12+deb13u6 libc6=2.41-12+deb13u6 libc-dev-bin=2.41-12+deb13u6 libc6-dev=2.41-12+deb13u6 \
         libssl3t64=3.5.10-1~deb13u1 libssl-dev=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 \
         openssl-provider-legacy=3.5.10-1~deb13u1 linux-libc-dev=6.12.121-1 \
+        libzstd1=1.5.7+dfsg-1+deb13u1 login.defs=1:4.17.4-2+deb13u1 passwd=1:4.17.4-2+deb13u1 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /work
 ADD --checksum=sha256:5b327ccd22f0f4ed28a389870aa51d04ecedb8693e52a1d122850f2b3188cbf6 https://deb.debian.org/debian/pool/main/u/util-linux/util-linux_2.41.5-0+deb13u1.debian.tar.xz util-linux_2.41.5-0+deb13u1.debian.tar.xz
