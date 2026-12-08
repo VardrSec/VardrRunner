@@ -66,6 +66,7 @@ class Admission:
     mode: str | None = None
     admission_sha256: str | None = None
     idle_timeout_seconds: int | None = None
+    selected_job_id: str | None = None
 
     @classmethod
     def parse(cls, value: dict, *, now: datetime) -> Admission:
@@ -85,9 +86,10 @@ class Admission:
         maximum = integer(value["max_attempts"], 1, 32) if sequenced else None
         idle: int | None = None
         admission_hash: str | None = None
+        selected_job_id: str | None = None
         if persistent:
             require(value["mode"] == "persistent", "worker_admission_mode")
-            maximum, idle = parse_limits(value["limits"])
+            maximum, idle, selected_job_id = parse_limits(value["limits"])
             require(
                 value["reporting_authority"] == {"purpose": "worker-stop-only", "expires_at": None},
                 "worker_reporting_policy",
@@ -140,6 +142,7 @@ class Admission:
             "persistent" if persistent else None,
             admission_hash,
             idle,
+            selected_job_id,
         )
 
     def to_document(self) -> dict:
@@ -169,16 +172,19 @@ class Admission:
             maximum = (
                 None if self.max_attempts is None else wire_sequence64(self.max_attempts, minimum=1)
             )
-            if self.idle_timeout_seconds is not None:
-                integer(self.idle_timeout_seconds, 1, 86400)
+            limits = {"max_attempts": maximum, "idle_timeout_seconds": self.idle_timeout_seconds}
+            if self.selected_job_id is not None:
+                limits["selected_job_id"] = self.selected_job_id
+            parse_limits(limits)
             value.update(
                 mode="persistent",
-                limits={"max_attempts": maximum, "idle_timeout_seconds": self.idle_timeout_seconds},
+                limits=limits,
                 reporting_authority={"purpose": "worker-stop-only", "expires_at": None},
             )
             require(digest(encoded(value)) == self.admission_sha256, "worker_admission_hash")
             value["admission_sha256"] = self.admission_sha256
         else:
+            require(self.selected_job_id is None, "worker_admission_mode")
             require(isinstance(self.expires_at, datetime), "worker_admission_expired")
             assert self.expires_at is not None
             value["expires_at"] = self.expires_at.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -200,3 +206,5 @@ class Admission:
         )
         if self.mode == "persistent":
             self.to_document()
+        else:
+            require(self.selected_job_id is None, "worker_admission_mode")

@@ -263,6 +263,35 @@ def persistent_worker(worker_fixture, monkeypatch):
     )
 
 
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    (
+        ("wrong_job", "worker_job_selection"),
+        ("empty", "worker_selected_job_unavailable"),
+        ("denied", "worker_selected_job_unavailable"),
+    ),
+)
+def test_selected_worker_refuses_fallback_before_claim(
+    persistent_worker, monkeypatch, case, reason
+):
+    p = persistent_worker
+    p.settings["limits"].update(
+        max_attempts="1", selected_job_id="job-2" if case == "wrong_job" else "job-1"
+    )
+    if case == "empty":
+        p.settings["jobs"] = 0
+    if case == "denied":
+        monkeypatch.setattr(p.worker, "_run_job", lambda *args, **kwargs: None)
+
+    with pytest.raises(AuthorizationError, match=reason):
+        p.configure().run()
+
+    assert p.t.calls == ["pending"]
+    p.t.owner.begin_attempt.assert_not_called()
+    with p.t.f.journal._connection() as con:
+        assert con.execute("SELECT count(*) FROM runs").fetchone()[0] == 0
+
+
 def test_more_than32_jobs_keep_each_claim_consume_result_and_release(persistent_worker):
     p = persistent_worker
     p.settings["jobs"] = 35

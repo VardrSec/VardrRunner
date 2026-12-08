@@ -39,6 +39,19 @@ def test_persistent_admission_has_no_implicit_finite_session_or_job_authority(pe
     assert admission.to_document() == persistent_document
 
 
+def test_admission_digest_covers_the_exact_job_selection(persistent_document):
+    persistent_document.pop("admission_sha256")
+    persistent_document["limits"].update(max_attempts="1", selected_job_id="job-2")
+    persistent_document["admission_sha256"] = digest(encoded(persistent_document))
+    admission = Admission.parse(persistent_document, now=NOW)
+    assert admission.selected_job_id == "job-2"
+    assert admission.to_document() == persistent_document
+    for job_id in ("job-1", None):
+        changed = replace(admission, selected_job_id=job_id)
+        with pytest.raises(AuthorizationError, match="worker_admission_hash"):
+            changed.require_current(now=NOW, origin=changed.origin, runner_id=changed.runner_id)
+
+
 @pytest.mark.parametrize("value", ["1", "33", "9007199254740993", str(MAX_SEQUENCE)])
 def test_explicit_finite_controls_preserve_exact_int64(persistent_document, value):
     del persistent_document["admission_sha256"]

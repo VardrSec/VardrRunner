@@ -294,6 +294,12 @@ class Worker:
             cursor = None if reply["next_after"] is None else _job_id(reply["next_after"])
             if persistent:
                 self._discovery_after = cursor
+            selected_job = self.admission.selected_job_id
+            if selected_job is not None:
+                require(
+                    reply["jobs"] and cursor is None,
+                    "worker_selected_job_unavailable",
+                )
             if reply["jobs"]:
                 return fields(
                     reply["jobs"][0],
@@ -371,12 +377,18 @@ class Worker:
                     idle_deadline=None if idle is None else idle_started + idle,
                 )
                 if job is None:
+                    require(
+                        self.admission.selected_job_id is None, "worker_selected_job_unavailable"
+                    )
                     continue
                 selection_epoch = _DeferredEpoch(
                     cast(SequenceOwner, self.owner), self._next_sequence
                 )
                 record = self._run_job(job, sequence=self._next_sequence, epoch=selection_epoch)
                 if record is None:
+                    require(
+                        self.admission.selected_job_id is None, "worker_selected_job_unavailable"
+                    )
                     self._ready()
                     self._no_holds()
                     # Local denials never start a new discovery window in a busy loop.
@@ -416,6 +428,10 @@ class Worker:
     ) -> RunRecord | None:
         self._ready()
         job_id = _job_id(job["id"])
+        require(
+            self.admission.selected_job_id in (None, job_id),
+            "worker_job_selection",
+        )
         engagement_id = _job_id(job["program_id"])
         persistent = isinstance(self.store, worker_persistent.PersistentStore)
         if isinstance(

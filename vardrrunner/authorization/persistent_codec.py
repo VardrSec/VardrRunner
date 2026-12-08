@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from .codec import AuthorizationError, fields, integer
+from .codec import AuthorizationError, integer, require
 
 MAX_SEQUENCE = (1 << 63) - 1
 
@@ -24,11 +24,25 @@ def wire_sequence64(value: int, *, minimum: int = 0) -> str:
     return str(integer(value, minimum, MAX_SEQUENCE))
 
 
-def parse_limits(value: object) -> tuple[int | None, int | None]:
-    limits = fields(value, {"max_attempts", "idle_timeout_seconds"})
-    maximum = limits["max_attempts"]
-    idle = limits["idle_timeout_seconds"]
+def parse_limits(value: object) -> tuple[int | None, int | None, str | None]:
+    require(
+        type(value) is dict
+        and set(value) - {"selected_job_id"} == {"max_attempts", "idle_timeout_seconds"},
+        "worker_persistent_limits",
+    )
+    assert isinstance(value, dict)
+    maximum = value["max_attempts"]
+    idle = value["idle_timeout_seconds"]
+    selected = value.get("selected_job_id")
+    if "selected_job_id" in value:
+        require(
+            maximum == "1"
+            and type(selected) is str
+            and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", selected) is not None,
+            "worker_job_identity",
+        )
     return (
         None if maximum is None else sequence64(maximum, minimum=1),
         None if idle is None else integer(idle, 1, 86400),
+        selected,
     )
