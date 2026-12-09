@@ -22,23 +22,38 @@ RUN --network=none dpkg --install /out/packages/libacl1_*.deb /out/packages/liba
 USER 65534:65534
 RUN --network=none sh /recipe/build.sh callers
 
-FROM debian:trixie-slim@sha256:7378260c0a098d27ac206225db5e7d92b8c7c84ea7afccc86eeb513756bbd392 AS openssl-build
+FROM debian:trixie-slim@sha256:7378260c0a098d27ac206225db5e7d92b8c7c84ea7afccc86eeb513756bbd392 AS openssl-package-build
 WORKDIR /work
-ADD --checksum=sha256:a8c0d28a529ca480f9f36cf5792e2cd21984552a3c8e4aa11a24aa31aeac98e8 https://deb.debian.org/debian-security/pool/updates/main/o/openssl/openssl_3.5.7.orig.tar.gz ./
-ADD --checksum=sha256:d3d082bee3f658c31db53af625eceecf29d777c7010394bed5787ebcc98abdf2 https://deb.debian.org/debian-security/pool/updates/main/o/openssl/openssl_3.5.7.orig.tar.gz.asc ./
-COPY container/openssl/ ./
-RUN echo '4f069d916c8d0ba5ad594880b52edbf082332b9c93326bbbf12949bee5893010  openssl_3.5.7-1~deb13u3+vardr2.dsc' | sha256sum -c - \
-    && apt-get update && apt-get install -y --no-install-recommends build-essential dpkg-dev fakeroot debhelper libzstd-dev zlib1g-dev ca-certificates \
-    && dpkg-source -x openssl_3.5.7-1~deb13u3+vardr2.dsc src \
+ADD --checksum=sha256:6f27da43277909bd1552ee6b8e3b004d42d49f3482366fb5a87338f354771b8f https://deb.debian.org/debian-security/pool/updates/main/o/openssl/openssl_3.5.10-1~deb13u1.dsc ./
+ADD --checksum=sha256:809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 https://deb.debian.org/debian-security/pool/updates/main/o/openssl/openssl_3.5.10.orig.tar.gz ./
+ADD --checksum=sha256:4e5d2a47208b18db1859b1c612bdb09b57a53c2941b643ace215081a0582798d https://deb.debian.org/debian-security/pool/updates/main/o/openssl/openssl_3.5.10.orig.tar.gz.asc ./
+ADD --checksum=sha256:f7070b93df6b523fedf2c54e1e4e9d7081e01d9bc1d34f8a305ba82390648d50 https://deb.debian.org/debian-security/pool/updates/main/o/openssl/openssl_3.5.10-1~deb13u1.debian.tar.xz ./
+COPY container/openssl/openssl_3.5.10-1~deb13u1+vardr1.dsc \
+     container/openssl/openssl_3.5.10-1~deb13u1+vardr1.debian.tar.xz ./
+COPY container/openssl/debian.sources /etc/apt/sources.list.d/debian.sources
+COPY container/openssl/apt-release.sha256 /work/apt-release.sha256
+RUN echo 'd4ea8a80f885d73ed904d21f9aa19051d38007c9a90e55f84d1b8d81d1daa803  openssl_3.5.10-1~deb13u1+vardr1.dsc' | sha256sum -c - \
+    && apt-get -o APT::Update::Error-Mode=any update \
+    && (cd /var/lib/apt/lists && sha256sum -c /work/apt-release.sha256) \
+    && apt-get install -y --no-install-recommends \
+        build-essential dpkg-dev fakeroot debhelper zlib1g-dev ca-certificates \
+        libc-bin=2.41-12+deb13u6 libc6=2.41-12+deb13u6 libc-dev-bin=2.41-12+deb13u6 libc6-dev=2.41-12+deb13u6 \
+        libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 \
+        libzstd1=1.5.7+dfsg-1+deb13u1 libzstd-dev=1.5.7+dfsg-1+deb13u1 \
+        linux-libc-dev=6.12.121-1 login.defs=1:4.17.4-2+deb13u1 passwd=1:4.17.4-2+deb13u1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && dpkg-source -x openssl_3.5.10-1~deb13u1+vardr1.dsc src \
     && useradd -m builduser && chown -R builduser:builduser /work
 WORKDIR /work/src
 RUN --network=none { runuser -u builduser -- dpkg-buildpackage -us -uc -B -j4 > /tmp/openssl-build.log 2>&1 || { tail -100 /tmp/openssl-build.log; exit 1; }; } \
     && mkdir -p /out/packages /out/source \
     && cp ../libssl3t64_*.deb ../openssl-provider-legacy_*.deb ../openssl_*.deb /out/packages/ \
-    && cd /out/packages && sha256sum -c /work/qualified-packages.sha256 \
-    && cp /work/openssl_*.dsc /work/openssl_*.tar.* /work/openssl_*.buildinfo /work/openssl_*.changes /out/source/ \
-    && cp /work/qualified-packages.sha256 /out/source/ && chmod 0644 /out/source/* \
-    && cd /out/source && sha256sum ./* > SHA256SUMS
+    && cp /work/openssl_*.dsc /work/openssl_*.tar.* /work/openssl_*.buildinfo /work/openssl_*.changes /out/source/
+
+FROM openssl-package-build AS openssl-build
+COPY container/openssl/debian.sources container/openssl/apt-release.sha256 container/openssl/qualified-packages.sha256 /out/source/
+RUN --network=none cd /out/packages && sha256sum --strict -c /out/source/qualified-packages.sha256 \
+    && cd /out/source && chmod 0644 ./* && sha256sum ./* > SHA256SUMS
 
 FROM debian:trixie-slim@sha256:7378260c0a098d27ac206225db5e7d92b8c7c84ea7afccc86eeb513756bbd392 AS glibc-build
 WORKDIR /work
