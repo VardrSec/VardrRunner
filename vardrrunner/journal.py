@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
-from vardrrunner import manifests, redaction
+from vardrrunner import manifests, ordinary_recovery, redaction
 from vardrrunner.windows_journal import WindowsJournalError, WindowsJournalPin
 
 SCHEMA_VERSION = 1
@@ -84,7 +84,10 @@ def journal_path_identity(path: Path) -> tuple[int, int]:
 
 @contextmanager
 def journal_connection(
-    path: Path, *, readonly: bool = False, expected_identity: tuple[int, int] | None = None
+    path: Path,
+    *,
+    readonly: bool = False,
+    expected_identity: tuple[int, int] | None = None,
 ) -> Iterator[sqlite3.Connection]:
     """Use one canonical DB/WAL identity; keep Windows names pinned until close.
 
@@ -260,6 +263,30 @@ class Journal:
             return cls._record(row) if row else None
         except (OSError, sqlite3.Error):
             raise JournalError("cannot inspect existing execution journal") from None
+
+    @classmethod
+    def read_existing_ordinary_recovery(cls, path: Path, run_id: str) -> tuple[str, str] | None:
+        """Read the optional association from the protected journal without creating it."""
+        try:
+            with journal_connection(Path(path), readonly=True) as con:
+                con.execute("BEGIN")
+                if con.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                    raise JournalError("unsupported read-only journal schema")
+                kind = con.execute(
+                    "SELECT type FROM sqlite_schema WHERE name = 'ordinary_recovery'"
+                ).fetchone()
+                if kind != ("table",):
+                    return None
+                rows = con.execute(
+                    """SELECT installation_binding, association_sha256 FROM ordinary_recovery
+                    WHERE run_id = ?""",
+                    (run_id,),
+                ).fetchmany(2)
+                if len(rows) == 1 and all(ordinary_recovery.is_digest(value) for value in rows[0]):
+                    return rows[0]
+                return None
+        except (OSError, sqlite3.Error):
+            raise JournalError("cannot inspect existing Ordinary recovery association") from None
 
     @classmethod
     def read_existing_paths(cls, path: Path) -> list[RetainedPaths]:
@@ -546,20 +573,48 @@ class Journal:
         origin: str,
         installation_binding: str,
         association_sha256: str,
+        request_id: str | None = None,
+        plain_claim: bool = False,
+        claim_nonce: str | None = None,
     ) -> None:
         """Retain an authenticated recovery association without changing the run."""
         if not all(type(value) is str and value for value in (job_id, engagement_id, origin)):
             raise JournalError("invalid ordinary recovery run identity")
-        for value, width in ((run_id, 32), (installation_binding, 64), (association_sha256, 64)):
+        for value, width in (
+            (run_id, 32),
+            (installation_binding, 64),
+            (association_sha256, 64),
+        ):
             if type(value) is not str or not re.fullmatch(rf"[0-9a-f]{{{width}}}", value):
                 raise JournalError("invalid ordinary recovery association")
+        if (plain_claim or request_id is not None) and request_id != ordinary_recovery.request_id(
+            job_id
+        ):
+            raise JournalError("ordinary recovery request identity mismatch")
+        if (plain_claim != (claim_nonce is not None)) or (
+            plain_claim
+            and (
+                not ordinary_recovery.is_digest(claim_nonce)
+                or ordinary_recovery.claim_digest(
+                    request_id,
+                    job_id,
+                    engagement_id,
+                    origin,
+                    installation_binding,
+                    run_id,
+                    claim_nonce,
+                )
+                != association_sha256
+            )
+        ):
+            raise JournalError("ordinary recovery witness does not match this claim")
 
         expected = (installation_binding, association_sha256)
         try:
             with self._connection() as con:
                 con.execute("BEGIN IMMEDIATE")
                 row = con.execute(
-                    """SELECT phase, pid, command_profile FROM runs
+                    """SELECT phase, pid, claimed_at, command_profile FROM runs
                     WHERE run_id = ? AND job_id = ? AND engagement_id = ? AND backend_url = ?""",
                     (run_id, job_id, engagement_id, origin),
                 ).fetchone()
@@ -573,9 +628,23 @@ class Journal:
                 profile = json.loads(row["command_profile"])
                 if (
                     not isinstance(profile, dict)
-                    or profile.get("controlled") is not True
-                    or ("managed_profile" in profile or "standalone_profile" in profile)
+                    or "managed_profile" in profile
+                    or "standalone_profile" in profile
                 ):
+                    raise JournalError(
+                        "ordinary recovery requires an Ordinary controlled or claimed run"
+                    )
+                if plain_claim:
+                    if (
+                        "controlled" in profile
+                        or row["phase"] != Phase.CLAIMED.value
+                        or not row["claimed_at"]
+                        or profile.get("claim_token_required") is not True
+                    ):
+                        raise JournalError(
+                            "ordinary recovery requires the successful original claim"
+                        )
+                elif profile.get("controlled") is not True:
                     raise JournalError("ordinary recovery requires an Ordinary controlled run")
                 con.execute(
                     """CREATE TABLE IF NOT EXISTS ordinary_recovery (
@@ -584,7 +653,7 @@ class Journal:
                         association_sha256 TEXT NOT NULL UNIQUE
                     )"""
                 )
-                con.execute(
+                inserted = con.execute(
                     """INSERT INTO ordinary_recovery (run_id, installation_binding, association_sha256)
                     VALUES (?, ?, ?) ON CONFLICT(run_id) DO NOTHING""",
                     (run_id, *expected),
@@ -596,10 +665,88 @@ class Journal:
                 ).fetchone()
                 if retained is None or tuple(retained) != expected:
                     raise JournalError("ordinary recovery association conflict")
+                if plain_claim:
+                    marker = profile.get("ordinary_evidence_verification")
+                    if inserted.rowcount == 0 and marker != "local-journal-v1":
+                        raise JournalError("ordinary recovery verification conflict")
+                    con.execute("""CREATE TABLE IF NOT EXISTS ordinary_claim_witness (
+                        run_id TEXT PRIMARY KEY NOT NULL REFERENCES ordinary_recovery(run_id),
+                        nonce TEXT NOT NULL UNIQUE
+                    )""")
+                    if inserted.rowcount == 1:
+                        con.execute(
+                            "INSERT INTO ordinary_claim_witness (run_id, nonce) VALUES (?, ?)",
+                            (run_id, claim_nonce),
+                        )
+                    retained_nonce = con.execute(
+                        "SELECT nonce FROM ordinary_claim_witness WHERE run_id = ?",
+                        (run_id,),
+                    ).fetchone()
+                    if retained_nonce is None or retained_nonce[0] != claim_nonce:
+                        raise JournalError("ordinary recovery witness conflict")
+                    profile["ordinary_evidence_verification"] = "local-journal-v1"
+                if request_id is not None:
+                    evidence = {
+                        "request_id": request_id,
+                        "installation_binding": installation_binding,
+                        "association_sha256": association_sha256,
+                    }
+                    if "ordinary_evidence" in profile and profile["ordinary_evidence"] != evidence:
+                        raise JournalError(
+                            "ordinary recovery request conflicts with the retained record"
+                        )
+                    if "ordinary_evidence" not in profile:
+                        profile["ordinary_evidence"] = evidence
+                        con.execute(
+                            "UPDATE runs SET command_profile = ? WHERE run_id = ?",
+                            (json.dumps(profile, sort_keys=True), run_id),
+                        )
         except sqlite3.IntegrityError:
             raise JournalError("ordinary recovery association conflict") from None
         except (sqlite3.Error, TypeError, ValueError):
             raise JournalError("cannot retain ordinary recovery association") from None
+
+    def record_ordinary_stop(self, run_id: str, *, outcome: str, reason: str) -> None:
+        """Save a confirmed observation from the original process owner before delivery to Map."""
+        if outcome not in ("cancelled", "failed") or not re.fullmatch(r"[a-z][a-z_]{0,63}", reason):
+            raise JournalError("invalid ordinary stop observation")
+        self._ordinary_stop(run_id, outcome, reason)
+
+    def acknowledge_ordinary_stop(self, run_id: str, *, outcome: str) -> None:
+        self._ordinary_stop(run_id, outcome, None)
+
+    def _ordinary_stop(self, run_id: str, outcome: str, reason: str | None) -> None:
+        with self._connection() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute(
+                "SELECT phase, command_profile FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if not row or Phase(row["phase"]) in TERMINAL_PHASES:
+                raise JournalError("ordinary stop requires an unfinished run")
+            profile = json.loads(row["command_profile"])
+            if (
+                profile.get("controlled") is not True
+                or "managed_profile" in profile
+                or "standalone_profile" in profile
+            ):
+                raise JournalError("ordinary stop requires the original controlled run")
+            observation = profile.get("ordinary_stop")
+            if observation is None and reason is not None:
+                profile["ordinary_stop"] = {
+                    "outcome": outcome,
+                    "reason": reason,
+                    "acknowledged": False,
+                }
+            elif not isinstance(observation, dict) or observation.get("outcome") != outcome:
+                raise JournalError("ordinary stop observation mismatch")
+            elif reason is None:
+                observation["acknowledged"] = True
+            elif observation.get("reason") != reason:
+                raise JournalError("ordinary stop reason mismatch")
+            con.execute(
+                "UPDATE runs SET command_profile = ? WHERE run_id = ?",
+                (json.dumps(profile, sort_keys=True), run_id),
+            )
 
     def finish(
         self,
@@ -698,7 +845,11 @@ class Journal:
             return unfinished_records(con)
 
     def list(
-        self, *, since: str | None = None, limit: int = 100, engagement_id: str | None = None
+        self,
+        *,
+        since: str | None = None,
+        limit: int = 100,
+        engagement_id: str | None = None,
     ) -> list[RunRecord]:
         query = "SELECT * FROM runs"
         params: list[Any] = []

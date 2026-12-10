@@ -101,10 +101,14 @@ class OwnedClient:
             self.binding["job_id"],
             {**self.payload, "run_id": run.run_id, "installation": context.installation},
         )
-        digest = reply.get("association_sha256") if isinstance(reply, dict) else None
+        if not isinstance(reply, dict):
+            raise ValueError("Map returned a different Ordinary evidence association")
+        digest = reply.get("association_sha256")
+        # Older Map releases return the original protected receipt without a request echo.
+        if "request_id" in reply:
+            expected["request_id"] = api.ordinary_request_id(self.binding["job_id"])
         if (
-            not isinstance(reply, dict)
-            or set(reply) != set(expected) | {"association_sha256"}
+            set(reply) != set(expected) | {"association_sha256"}
             or any(reply[key] != value for key, value in expected.items())
             or not ordinary_recovery.is_digest(digest)
         ):
@@ -113,6 +117,7 @@ class OwnedClient:
             run.run_id,
             job_id=expected["job_id"],
             engagement_id=expected["engagement_id"],
+            request_id=expected.get("request_id"),
             origin=self.base,
             installation_binding=expected["binding"],
             association_sha256=digest,
@@ -122,6 +127,12 @@ class OwnedClient:
         return self.client.execution_control(
             self.binding["job_id"], {**self.payload, "outcome": outcome}, finish=True
         )
+
+    def finalize_stop(self, outcome: str) -> None:
+        """Read the acknowledgment to this invocation's existing Stop report."""
+        receipt = self.finalize(outcome)
+        if type(receipt) is not dict or receipt != {"state": outcome}:
+            raise ValueError("Map did not acknowledge the exact controlled Stop outcome")
 
     @contextmanager
     def monitor(self, local_stop):

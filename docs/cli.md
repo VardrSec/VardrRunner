@@ -767,10 +767,17 @@ vardrrunner audit export-run <run-id> --output NEW_EXPORT_DIRECTORY
 Select one terminal journal run with no unresolved PID and a recorded artifact
 hash/size. This explicit local command needs no Map connection or credentials.
 Its artifact must be a regular, singly linked direct child of the recorded run
-directory, named with a `.json` suffix and containing one unambiguous JSON object.
-The source and redacted copy each fit the smaller of 8 MiB and the local artifact
-limit; JSON nesting is limited to 12. Binary/JSONL, missing, changed, ambiguous or
-unbound artifacts are refused. Use existing metadata export for other records.
+directory. The standard export accepts a `.json` file containing one unambiguous
+JSON object. An Ordinary Jobs run with a retained authenticated request binding
+also accepts its primary JSON Lines report from httpx, subfinder, dnsx, katana,
+gau, ffuf, or naabu. The redacted derivative stores those objects in order as
+`{"records":[...]}` in `artifact.json`, with the original bytes' hash and size
+recorded in `audit.json`.
+
+Both the source and the derivative fit the smaller of 8 MiB and the local
+artifact limit, with JSON nesting limited to 12. A JSON Lines report can contain
+up to 50,000 objects with a 512 KiB limit per line. Missing, changed, ambiguous,
+or unbound artifacts are refused. Metadata export is available for other records.
 
 The new directory contains exactly three files:
 

@@ -10,12 +10,14 @@ done/fail); the per-tool specifics live in ``vardrrunner.handlers``.
 import dataclasses
 import json
 import logging
+import sqlite3
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, nullcontext
 from typing import Any, cast
 
+import requests
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -42,7 +44,7 @@ from vardrrunner import target_budget as target_limits
 from vardrrunner import targets as targets_module
 from vardrrunner.commands.heartbeat import send_heartbeat
 from vardrrunner.commands.run import _confirm, _make_run_dir
-from vardrrunner.journal import Journal, Phase, RunRecord, utc_now
+from vardrrunner.journal import Journal, JournalError, Phase, RunRecord, utc_now
 from vardrrunner.recovery import reconcile
 
 console = Console()
@@ -124,6 +126,73 @@ def _complete_done(client: api.VardrMapClient, job_id: str, note: str = "") -> N
     """Mark a job done and emit the matching event — the single success path."""
     client.complete_job(job_id, "done")
     _emit(client, job_id, "done", note)
+
+
+def _retain_plain_claim_evidence(
+    claimed: dict, evidence: dict, record: RunRecord, journal: Journal
+) -> None:
+    binding = evidence["installation_hint"]
+    expected = {
+        "request_id": evidence["request_id"],
+        "job_id": record.job_id,
+        "engagement_id": record.engagement_id,
+        "binding": binding,
+        "run_id": record.run_id,
+    }
+    fields = set(expected) | {"association_sha256", "claim_nonce"}
+    receipt = claimed.get("ordinary_claim_evidence")
+    if (
+        not isinstance(receipt, dict)
+        or set(receipt) != fields
+        or any(receipt[key] != value for key, value in expected.items())
+        or not ordinary_recovery.is_digest(receipt["association_sha256"])
+    ):
+        logging.warning("Ordinary claim evidence was not acknowledged by Map")
+        return
+    digest = receipt["association_sha256"]
+    nonce = receipt["claim_nonce"]
+    if not ordinary_recovery.is_digest(nonce) or digest != ordinary_recovery.claim_digest(
+        expected["request_id"],
+        record.job_id,
+        record.engagement_id,
+        record.backend_url,
+        binding,
+        record.run_id,
+        nonce,
+    ):
+        logging.warning("Ordinary claim evidence commitment was not verified")
+        return
+    try:
+        journal.record_ordinary_recovery(
+            record.run_id,
+            job_id=record.job_id,
+            engagement_id=record.engagement_id,
+            origin=record.backend_url,
+            request_id=expected["request_id"],
+            installation_binding=expected["binding"],
+            association_sha256=digest,
+            plain_claim=True,
+            claim_nonce=nonce,
+        )
+    except (JournalError, sqlite3.Error):
+        logging.warning("Ordinary claim evidence could not be retained locally")
+
+
+def _upload_failure_state(error: Exception) -> str:
+    response = error.response if isinstance(error, requests.HTTPError) else None
+    if response is not None and response.status_code in {
+        400,
+        401,
+        403,
+        404,
+        405,
+        410,
+        413,
+        415,
+        422,
+    }:
+        return "failed"
+    return "unknown"
 
 
 def _require_duration_control(seconds: int | None, controlled: bool) -> None:
@@ -365,6 +434,20 @@ def _execute_one(
             fail(errors.FailureCategory.RESOURCE_LIMIT, str(e))
             return
 
+    claim_evidence = None
+    if targets and not yes and not controlled and binding.job_id == job_id and record is not None:
+        try:
+            optional = ordinary_recovery.load_claim_evidence(job, binding.job_id, str(client.base))
+        except (OSError, ValueError):
+            optional = None
+        if optional is not None:
+            claim_evidence = {
+                "request_id": ordinary_recovery.request_id(job_id),
+                "run_id": record.run_id,
+                "engagement_id": engagement_id,
+                "installation_hint": optional.binding,
+            }
+
     if journal_store is not None and record is not None:
         record = journal_store.transition(record.run_id, Phase.CLAIMING)
 
@@ -373,7 +456,9 @@ def _execute_one(
             tool_cfg, configs.VardrGateConfig
         ):
             handlers.check_gate_case(tool_cfg.test_case, engagement_id)
-        claimed = client.claim_job(job_id)
+        claimed = client.claim_job(
+            job_id, **({"ordinary_evidence": claim_evidence} if claim_evidence is not None else {})
+        )
     except credential_grants.GrantError as e:
         finish(Phase.FAILED, "not_claimed", errors.FailureCategory.INVALID_CONFIG, str(e))
         _emit(client, job_id, "blocked", str(e))
@@ -444,6 +529,8 @@ def _execute_one(
             Phase.CLAIMED,
             claimed_at=utc_now(),
         )
+        if claim_evidence is not None and upload_token:
+            _retain_plain_claim_evidence(claimed, claim_evidence, record, journal_store)
 
     if recovery_context is not None:
         try:
@@ -598,7 +685,19 @@ def _execute_one(
                 last_event="artifact upload started",
             )
             stage = Phase.UPLOADING
-        summary = handler.upload(client, engagement_id, output, job_id=job_id)
+        try:
+            summary = handler.upload(client, engagement_id, output, job_id=job_id)
+        except Exception as upload_error:
+            if journal_store is not None and record is not None:
+                try:
+                    journal_store.transition(
+                        record.run_id,
+                        Phase.UPLOADING,
+                        upload_state=_upload_failure_state(upload_error),
+                    )
+                except (JournalError, sqlite3.Error):
+                    logging.warning("Ordinary upload evidence could not be retained locally")
+            raise
         completion_error = handler.completion_error(output)
         safe_summary = redaction.redact_text(str(summary))
         if not completion_error:
@@ -631,12 +730,25 @@ def _execute_one(
             "post_creation_permission_failure",
             "authorization_deadline",
         }
-        outcome = ("failed" if tool_failure else "cancelled") if e.confirmed else "uncertain"
+        confirmed = e.confirmed is True
+        outcome = ("failed" if tool_failure else "cancelled") if confirmed else "uncertain"
+        owned = isinstance(client, controlled_jobs.OwnedClient)
+        retained_stop = False
+        if confirmed and owned and journal_store is not None and record is not None:
+            try:
+                journal_store.record_ordinary_stop(record.run_id, outcome=outcome, reason=str(e))
+            except (JournalError, sqlite3.Error):
+                logging.warning("Confirmed local stop evidence could not be retained")
+            else:
+                retained_stop = True
+
         acknowledged = False
         if isinstance(client, controlled_jobs.OwnedClient):
             try:
-                client.finalize(outcome)
-                acknowledged = True
+                client.finalize_stop(outcome)
+                if retained_stop and journal_store is not None and record is not None:
+                    journal_store.acknowledge_ordinary_stop(record.run_id, outcome=outcome)
+                    acknowledged = True
             except Exception:
                 logging.warning("Controlled execution finalization is unacknowledged")
         if journal_store is not None and record is not None:
@@ -644,12 +756,12 @@ def _execute_one(
             journal_store.transition(
                 record.run_id,
                 latest.phase,
-                pid=None if e.confirmed else latest.pid or e.pid,
+                pid=None if confirmed and (not owned or retained_stop) else latest.pid or e.pid,
                 status=outcome,
                 last_event=str(e),
                 failure_reason=str(e),
             )
-            if e.confirmed and acknowledged:
+            if acknowledged:
                 category = errors.FailureCategory.STOP_WORK
                 if tool_failure:
                     category = (
@@ -660,6 +772,10 @@ def _execute_one(
                 finish(
                     Phase.FAILED if tool_failure else Phase.INTERRUPTED, outcome, category, str(e)
                 )
+        if owned and confirmed and not acknowledged:
+            con.print(
+                "[yellow]Local termination confirmed. Map acknowledgment is unverified.[/yellow]"
+            )
         con.print(f"[yellow]Execution {outcome}; partial files retained.[/yellow]")
     except resources.ResourceLimitError as e:
         _fail_job(client, con, job_id, str(e))

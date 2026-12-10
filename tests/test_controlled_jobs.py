@@ -1,9 +1,11 @@
 """Cancellation at real journal/upload boundaries; legacy behavior stays separate."""
 
 import time
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import requests
 from rich.console import Console
 
 from vardrrunner import api, configs, controlled_jobs, execution_control, resources
@@ -29,13 +31,19 @@ def scenario(tmp_path, monkeypatch):
         }
 
     client.claim_controlled.side_effect = claim
-    client.execution_control.side_effect = lambda job_id, payload, **kw: {
-        "job_id": job_id,
-        "runner_id": payload["runner_id"],
-        "origin": client.base,
-        "action": "continue",
-        "lease_seconds": 10,
-    }
+
+    def contact(job_id, payload, **kw):
+        if kw.get("finish"):
+            return {"state": payload["outcome"]}
+        return {
+            "job_id": job_id,
+            "runner_id": payload["runner_id"],
+            "origin": client.base,
+            "action": "continue",
+            "lease_seconds": 10,
+        }
+
+    client.execution_control.side_effect = contact
     store = Journal(tmp_path / "journal.db")
     job = {
         "id": "job-one",
@@ -88,6 +96,7 @@ def test_late_stop_preserves_finalizing_upload_and_artifact(installed_queue_guar
     record = store.list()[0]
     assert record.phase == Phase.INTERRUPTED
     assert record.status == "cancelled"
+    assert record.command_profile["ordinary_stop"]["acknowledged"] is True
     assert record.upload_state == "succeeded"
     assert record.artifact_path == str(output)
     assert record.artifact_sha256
@@ -120,6 +129,7 @@ def test_uncertain_stop_retains_observers_durable_pid(installed_queue_guard, sce
     assert record.phase == Phase.EXECUTING
     assert record.pid == 987654
     assert record.status == "uncertain"
+    assert "ordinary_stop" not in record.command_profile
     assert output.exists()
     handler.upload.assert_not_called()
 
@@ -133,12 +143,38 @@ def test_missing_control_capability_never_falls_back(installed_queue_guard, scen
     client.claim_job.assert_not_called()
 
 
-def test_unacknowledged_stop_keeps_local_fence(installed_queue_guard, scenario):
+@pytest.mark.parametrize("receipt", [None, {"state": "failed"}, {"state": "cancelled", "other": 1}])
+def test_unacknowledged_stop_keeps_local_fence(installed_queue_guard, scenario, receipt):
     client, store, _, handler, _ = scenario
-    handler.execute.side_effect = execution_control.ExecutionStopped("local_emergency_stop", True)
-    client.execution_control.side_effect = OSError("unreachable")
+
+    def stop(*_, **__):
+        record = store.unfinished()[0]
+        store.transition(record.run_id, Phase.EXECUTING, pid=987654)
+        raise execution_control.ExecutionStopped("local_emergency_stop", True)
+
+    handler.execute.side_effect = stop
+    contact = client.execution_control.side_effect
+
+    def respond(job_id, payload, **kwargs):
+        if not kwargs.get("finish"):
+            return contact(job_id, payload, **kwargs)
+        record = store.unfinished()[0]
+        assert record.command_profile["ordinary_stop"] == {
+            "outcome": "cancelled",
+            "reason": "local_emergency_stop",
+            "acknowledged": False,
+        }
+        if receipt is None:
+            raise OSError("unreachable")
+        return receipt
+
+    client.execution_control.side_effect = respond
     execute(scenario)
-    assert store.unfinished()[0].status == "cancelled"
+    record = store.unfinished()[0]
+    assert record.status == "cancelled"
+    assert record.command_profile["ordinary_stop"]["acknowledged"] is False
+    calls = [call for call in client.execution_control.call_args_list if call.kwargs.get("finish")]
+    assert len(calls) == 1
 
 
 def test_expired_preparation_does_not_start_tool(scenario):
@@ -229,3 +265,168 @@ def test_budget_requires_controlled_before_connecting(installed_queue_guard, mon
     with pytest.raises(typer.Exit):
         jobs.run_jobs(concurrency_budget=True)
     heartbeat.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "response_status, expected", [(422, "failed"), (503, "unknown"), (None, "unknown")]
+)
+def test_upload_observation_survives_backend_failure(
+    installed_queue_guard, scenario, response_status, expected
+):
+    client, store, _, handler, output = scenario
+    response = requests.Response()
+    response.status_code = response_status
+    handler.upload.side_effect = (
+        requests.Timeout() if response_status is None else requests.HTTPError(response=response)
+    )
+    contact = client.execution_control.side_effect
+
+    def respond(job_id, payload, **kwargs):
+        if kwargs.get("finish"):
+            raise OSError("backend unavailable")
+        return contact(job_id, payload, **kwargs)
+
+    client.execution_control.side_effect = respond
+    with pytest.raises(OSError):
+        execute(scenario)
+    record = store.unfinished()[0]
+    assert record.upload_state == expected
+    assert record.artifact_path == str(output)
+    assert record.artifact_sha256
+    handler.upload.assert_called_once()
+    handler.execute.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["valid", "wrong-request", "wrong-digest", "wrong-nonce", "missing-nonce", "extra-field"],
+)
+def test_plain_claim_retains_only_exact_ack_before_execution(scenario, monkeypatch, kind):
+    client, store, job, handler, output = scenario
+    job["id"] = "acef227e-439c-47f4-a583-479fb7e32575"
+    job["engagement_id"] = "855ef184-7a62-42bb-9eaa-aae746898aba"
+    binding = "a" * 64
+    nonce = "d" * 64
+    request = api.ordinary_request_id(job["id"])
+    selected = jobs.ordinary_recovery.InstallationHint(binding)
+    confirm = Mock()
+    monkeypatch.setattr(jobs, "_confirm", confirm)
+    monkeypatch.setattr(
+        jobs.egress_context, "require", lambda *_: SimpleNamespace(job_id=job["id"])
+    )
+    monkeypatch.setattr(jobs.ordinary_recovery, "load_claim_evidence", lambda *_: selected)
+
+    def claim(job_id, *, ordinary_evidence):
+        confirm.assert_called_once()
+        record = store.unfinished()[0]
+        assert record.phase == Phase.CLAIMING
+        assert ordinary_evidence == {
+            "request_id": request,
+            "run_id": record.run_id,
+            "engagement_id": job["engagement_id"],
+            "installation_hint": binding,
+        }
+        digest = jobs.ordinary_recovery.claim_digest(
+            request, job_id, job["engagement_id"], client.base, binding, record.run_id, nonce
+        )
+        receipt = {
+            "request_id": api.ordinary_request_id("other") if kind == "wrong-request" else request,
+            "job_id": job_id,
+            "engagement_id": job["engagement_id"],
+            "binding": binding,
+            "run_id": record.run_id,
+            "association_sha256": "c" * 64 if kind == "wrong-digest" else digest,
+        }
+        if kind != "missing-nonce":
+            receipt["claim_nonce"] = nonce.upper() if kind == "wrong-nonce" else nonce
+        if kind == "extra-field":
+            receipt["installation"] = {"binding": binding}
+        client.expected_digest = digest
+        return {"upload_token": "b" * 43, "ordinary_claim_evidence": receipt}
+
+    def observe(*_, **__):
+        profile = store.unfinished()[0].command_profile
+        evidence = profile.get("ordinary_evidence")
+        if kind == "valid":
+            assert evidence == {
+                "request_id": request,
+                "installation_binding": binding,
+                "association_sha256": client.expected_digest,
+            }
+            assert nonce not in repr(profile)
+        else:
+            assert evidence is None
+        return output
+
+    client.claim_job.side_effect = claim
+    handler.execute.side_effect = observe
+    jobs._execute_one(
+        client, Console(quiet=True), job, False, journal_store=store, backend_url=client.base
+    )
+    client.claim_job.assert_called_once()
+    handler.execute.assert_called_once()
+    assert store.list()[0].status == "done"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["negotiated", "legacy", "wrong-echo", "null-echo", "mixed", "tampered", "wrong-digest"],
+)
+def test_controlled_association_retains_only_supported_exact_receipts(scenario, kind):
+    client, journal, job, _, _ = scenario
+    owned = controlled_jobs.OwnedClient(client)
+    owned.claim_job(job["id"])
+    context = SimpleNamespace(installation={"binding": "1" * 64})
+    run = journal.begin(
+        job_id=job["id"],
+        backend_url=client.base,
+        engagement_id=job["engagement_id"],
+        job_type="httpx",
+        tool="httpx",
+        target_source="scope",
+        command_profile={"controlled": True},
+    )
+    for phase in (Phase.VALIDATING, Phase.TARGETS_RESOLVED, Phase.CLAIMING):
+        run = journal.transition(run.run_id, phase)
+    receipt = {
+        "job_id": job["id"],
+        "engagement_id": job["engagement_id"],
+        "binding": context.installation["binding"],
+        "run_id": run.run_id,
+        "association_sha256": "3" * 64,
+    }
+    request_id = api.ordinary_request_id(job["id"])
+    if kind == "negotiated":
+        receipt["request_id"] = request_id
+    elif kind == "wrong-echo":
+        receipt["request_id"] = api.ordinary_request_id("other")
+    elif kind == "null-echo":
+        receipt["request_id"] = None
+    elif kind == "mixed":
+        receipt["claim_nonce"] = "4" * 64
+    elif kind == "tampered":
+        receipt["binding"] = "5" * 64
+    elif kind == "wrong-digest":
+        receipt["association_sha256"] = "z" * 64
+    client.associate_ordinary_recovery.return_value = receipt
+    if kind in ("negotiated", "legacy"):
+        owned.associate_ordinary_recovery(run, context, journal)
+        assert Journal.read_existing_ordinary_recovery(journal.path, run.run_id) == (
+            "1" * 64,
+            "3" * 64,
+        )
+        profile = journal.get(run.run_id).command_profile
+        if kind == "legacy":
+            assert profile == {"controlled": True}
+        else:
+            assert profile["ordinary_evidence"] == {
+                "request_id": request_id,
+                "installation_binding": "1" * 64,
+                "association_sha256": "3" * 64,
+            }
+    else:
+        with pytest.raises(ValueError, match="different Ordinary evidence"):
+            owned.associate_ordinary_recovery(run, context, journal)
+        assert Journal.read_existing_ordinary_recovery(journal.path, run.run_id) is None
+        assert journal.get(run.run_id).command_profile == {"controlled": True}
+    client.associate_ordinary_recovery.assert_called_once()

@@ -11,7 +11,7 @@ import pytest
 import requests
 from urllib3.util.retry import Retry
 
-from vardrrunner import __version__, api
+from vardrrunner import __version__, api, errors
 from vardrrunner.api import _RETRY_STATUSES, VardrMapClient
 
 
@@ -344,3 +344,39 @@ def test_claim_bound_upload_rejects_redirect(tmp_path):
     with patch.object(client.session, "post", return_value=_mock_response({}, status=302)):
         with pytest.raises(requests.HTTPError, match="redirected"):
             client.import_file("eng-1", "httpx", str(out), job_id="job-1")
+
+
+def test_plain_claim_sends_optional_evidence_once():
+    client = _client()
+    response = _mock_response({"status": "claimed"})
+    proof = {"run_id": "run-one", "request_id": "request-one"}
+    with patch.object(client.session, "post", return_value=response) as post:
+        assert client.claim_job("j1", ordinary_evidence=proof) == {"status": "claimed"}
+    post.assert_called_once_with(
+        "https://api.example.com/jobs/j1/claim",
+        headers={"X-Vardr-Ordinary-Evidence": '{"request_id":"request-one","run_id":"run-one"}'},
+        allow_redirects=False,
+        timeout=60,
+    )
+
+
+def test_controlled_association_reuses_one_canonical_request_identity():
+    client = _client()
+    response = _mock_response({"request_id": api.ordinary_request_id("j1")})
+    with patch.object(client.session, "post", side_effect=[requests.Timeout(), response]) as post:
+        assert client.associate_ordinary_recovery("j1", {"run_id": "run-one"}) == response.json()
+    assert len(post.call_args_list) == 2
+    assert post.call_args_list[0] == post.call_args_list[1]
+    assert post.call_args.kwargs["headers"] == {
+        "X-Vardr-Ordinary-Request": api.ordinary_request_id("j1"),
+    }
+
+
+def test_control_finalization_never_acknowledges_redirect():
+    client = _client()
+    response = _mock_response({"state": "cancelled"}, status=307)
+    with patch.object(client.session, "post", return_value=response) as post:
+        with pytest.raises(errors.RunnerError):
+            client.execution_control("j1", {"outcome": "cancelled"}, finish=True)
+    post.assert_called_once()
+    assert post.call_args.kwargs["allow_redirects"] is False

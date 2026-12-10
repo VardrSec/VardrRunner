@@ -13,7 +13,15 @@ from types import SimpleNamespace
 import pytest
 import typer
 
-from vardrrunner import api, config, credential_grants, manifests, resources, runner
+from vardrrunner import (
+    api,
+    config,
+    credential_grants,
+    manifests,
+    ordinary_recovery,
+    resources,
+    runner,
+)
 from vardrrunner.authorization.ledger import AuthorizationLedger
 from vardrrunner.commands import audit
 from vardrrunner.journal import Journal, JournalError, Phase
@@ -621,3 +629,184 @@ def test_exclusive_writer_never_overwrites_and_serialization_is_bounded(tmp_path
     assert path.read_bytes() == b"retained"
     with pytest.raises(ValueError):
         manifests.encode_export_json({"v": "too large"}, maximum_bytes=1)
+
+
+@pytest.fixture
+def ordinary_lines(tmp_path, monkeypatch):
+    if os.name == "nt":
+        if os.environ.get("VARDRRUNNER_WINDOWS_EXPORT_ACCEPTANCE") != "1":
+            pytest.skip("set explicit synthetic native acceptance opt-in")
+    elif not audit._private_directories_supported():
+        pytest.skip("requires protected POSIX directory I/O")
+    else:
+        root_owner_observation(monkeypatch, 0)
+    journal = Journal(config.journal_file())
+    source = tmp_path / "source"
+    source.mkdir()
+    origin = "https://vardrsec.localhost:8443/backend"
+    engagement = "395c10c7-01a4-40f9-9837-239d29976a1f"
+    job_id = "232844a2-8206-4488-a718-e34153a2cc75"
+
+    def make(tool, name, raw, *, binding="request", controlled=False):
+        artifact = source / name
+        artifact.write_bytes(raw)
+        record = journal.begin(
+            job_id=job_id,
+            backend_url=origin,
+            engagement_id=engagement,
+            job_type=tool,
+            tool=tool,
+            target_source="scope",
+            command_profile={"controlled": True} if controlled else {},
+        )
+        for phase in (Phase.VALIDATING, Phase.TARGETS_RESOLVED, Phase.CLAIMING):
+            journal.transition(record.run_id, phase)
+        if not controlled:
+            journal.mark_claim_token_required(record.run_id)
+        journal.transition(record.run_id, Phase.CLAIMED, claimed_at="2026-12-10T14:00:00+00:00")
+        if binding is not None:
+            request = ordinary_recovery.request_id(job_id) if binding == "request" else None
+            installation = "b" * 64
+            nonce = None if controlled else "c" * 64
+            digest = (
+                "a" * 64
+                if controlled
+                else ordinary_recovery.claim_digest(
+                    request, job_id, engagement, origin, installation, record.run_id, nonce
+                )
+            )
+            journal.record_ordinary_recovery(
+                record.run_id,
+                job_id=job_id,
+                engagement_id=engagement,
+                origin=origin,
+                request_id=request,
+                installation_binding=installation,
+                association_sha256=digest,
+                plain_claim=not controlled,
+                claim_nonce=nonce,
+            )
+        journal.transition(record.run_id, Phase.EXECUTING, run_dir=str(source))
+        journal.attach_artifact(record.run_id, artifact)
+        record = journal.finish(record.run_id, Phase.DONE, status="done")
+        return SimpleNamespace(
+            journal=journal,
+            source=source,
+            artifact=artifact,
+            record=record,
+            output=tmp_path / "portable",
+        )
+
+    return make
+
+
+@pytest.mark.parametrize(
+    "tool, name",
+    [
+        ("httpx", "httpx.jsonl"),
+        ("subfinder", "subfinder_httpx.jsonl"),
+        ("dnsx", "dnsx_httpx.jsonl"),
+        ("katana", "katana_import.jsonl"),
+        ("gau", "gau_import.jsonl"),
+        ("ffuf", "ffuf_import.jsonl"),
+        ("naabu", "naabu.json"),
+    ],
+)
+def test_export_request_linked_primary_lines(ordinary_lines, capacity, tool, name):
+    raw = (
+        b'{"host":"first.example.test","port":443,"password":"synthetic-secret"}\r\n'
+        b'{"host":"second.example.test","port":8443,"url":"https://fixture:hide-this@test.example/path"}'
+    )
+    f = ordinary_lines(tool, name, raw, controlled=tool == "naabu")
+    invoke(f)
+    derivative = (f.output / "artifact.json").read_bytes()
+    records = json.loads(derivative)["records"]
+    assert [row["host"] for row in records] == ["first.example.test", "second.example.test"]
+    assert records[0]["password"] == "***REDACTED***"
+    assert "hide-this" not in records[1]["url"]
+    assert records[0]["port"] == 443
+    history = json.loads((f.output / "audit.json").read_bytes())["runs"][0]
+    assert history["artifact_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert history["artifact_size"] == len(raw)
+    manifest = json.loads((f.output / "manifest.json").read_bytes())
+    assert manifest["artifact_sha256"] == hashlib.sha256(derivative).hexdigest()
+    assert manifest["artifact_size"] == len(derivative)
+    assert f.artifact.read_bytes() == raw
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"safe":1}\n{"broken":\n',
+        b'{"safe":1}\n["shape"]\n',
+        b'{"safe":1}\n{"duplicate":0,"duplicate":1}\n',
+        b'{"safe":1}\n{"nested":{"duplicate":0,"duplicate":1}}\n',
+        b'{"safe":1}\n{"bad":NaN}\n',
+        b'{"safe":1}\n{"bad":1e500}\n',
+        b'{"safe":1}\n{"\\u0001":0}\n',
+        b'{"safe":1}\n{"vmap_syntheticsecret":0}\n',
+        b'{"safe":1}\n{"key":' + b"[" * 11 + b"0" + b"]" * 11 + b"}\n",
+        b'{"safe":1}\n{"key":"' + b"a" * (512 * 1024) + b'"}\n',
+        b'{"safe":1}\n\n',
+        b'{"safe":1}\n{"key":"\xff"}\n',
+    ],
+)
+def test_request_linked_lines_refuse_invalid_documents(ordinary_lines, capacity, raw):
+    f = ordinary_lines("httpx", "httpx.jsonl", raw)
+    with pytest.raises(typer.Exit):
+        invoke(f)
+    assert not f.output.exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "legacy",
+        "unbound",
+        "draft",
+        "changed",
+        "missing-association",
+        "wrong-filename",
+        "hard-link",
+    ],
+)
+def test_lines_hold_before_publication_for_untrusted_source(ordinary_lines, capacity, case):
+    raw = b'{"host":"one"}\n{"host":"two"}\n'
+    f = ordinary_lines(
+        "httpx",
+        "unrelated.jsonl" if case == "wrong-filename" else "httpx.jsonl",
+        raw,
+        binding={"legacy": "legacy", "unbound": None}.get(case, "request"),
+        controlled=case == "legacy",
+    )
+    if case == "changed":
+        f.artifact.write_bytes(raw.replace(b"one", b"alt"))
+    elif case == "hard-link":
+        os.link(f.artifact, f.source / "linked")
+    elif case in {"draft", "missing-association"}:
+        with f.journal._connection() as con:
+            if case == "draft":
+                profile = {**f.record.command_profile, "standalone_profile": "draft"}
+                con.execute(
+                    "UPDATE runs SET command_profile = ? WHERE run_id = ?",
+                    (json.dumps(profile), f.record.run_id),
+                )
+            else:
+                con.execute(
+                    "DELETE FROM ordinary_claim_witness WHERE run_id = ?", (f.record.run_id,)
+                )
+                con.execute("DELETE FROM ordinary_recovery WHERE run_id = ?", (f.record.run_id,))
+    with pytest.raises(typer.Exit):
+        invoke(f)
+    assert not f.output.exists()
+
+
+def test_request_bound_projection_does_not_extend_draft_parser(ordinary_lines, capacity):
+    f = ordinary_lines("httpx", "httpx.jsonl", b'{"host":"one"}\n{"host":"two"}\n')
+
+    def forbidden(*_):
+        pytest.fail("line-oriented artifacts are not eligible for draft projection")
+
+    with pytest.raises(typer.Exit):
+        audit.export_run(f.record.run_id, f.output, artifact_projector=forbidden)
+    assert not f.output.exists()
