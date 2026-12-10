@@ -709,6 +709,11 @@ def jobs_run(
         "--expiring-grants",
         help="Require expiring Gate reference grants without legacy fallback",
     ),
+    ordinary_recovery: bool = typer.Option(
+        False,
+        "--ordinary-recovery",
+        help="Require a local evidence association for the already selected job",
+    ),
     concurrency_budget: bool = typer.Option(
         False,
         "--concurrency-budget",
@@ -731,6 +736,7 @@ def jobs_run(
     jobs.run_jobs(
         yes=yes,
         **({"controlled": True} if controlled else {}),
+        **({"request_ordinary_recovery": True} if ordinary_recovery else {}),
         **({"expiring_grants": True} if expiring_grants else {}),
         **({"concurrency_budget": True} if concurrency_budget else {}),
         **({"target_budget": True} if target_budget else {}),

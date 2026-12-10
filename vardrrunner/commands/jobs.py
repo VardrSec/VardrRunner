@@ -31,6 +31,7 @@ from vardrrunner import (
     errors,
     execution_control,
     handlers,
+    ordinary_recovery,
     policy,
     redaction,
     resources,
@@ -147,12 +148,19 @@ def _execute_one(
     concurrency_budget: bool = False,
     target_budget: bool = False,
     duration_budget: int | None = None,
+    recovery_context: ordinary_recovery.Context | None = None,
 ) -> None:
     """Run a single job through the uniform lifecycle, delegating specifics to its handler."""
     binding = egress_context.require()
     if binding.job_id is not None and job.get("id") != binding.job_id:
         raise egress_context.GuardError("job is outside this invocation's destination grant")
     _require_duration_control(duration_budget, controlled)
+    if recovery_context is not None:
+        if not execution_control.available():
+            raise ValueError(
+                "Ordinary recovery requires supported controlled process-tree ownership"
+            )
+        recovery_context.check(job, str(client.base), binding.job_id, controlled, yes)
     if expiring_grants:
         with credential_grants.required(str(client.base)):
             return _execute_one(
@@ -167,6 +175,7 @@ def _execute_one(
                 concurrency_budget=concurrency_budget,
                 target_budget=target_budget,
                 duration_budget=duration_budget,
+                recovery_context=recovery_context,
             )
     # Validate the job envelope before touching any field — a drifted/partial payload
     # must fail cleanly, not crash the loop with a KeyError.
@@ -436,6 +445,23 @@ def _execute_one(
             claimed_at=utc_now(),
         )
 
+    if recovery_context is not None:
+        try:
+            if (
+                not isinstance(client, controlled_jobs.OwnedClient)
+                or record is None
+                or journal_store is None
+            ):
+                raise ValueError("Owned execution and local journal required for evidence recovery")
+            client.associate_ordinary_recovery(record, recovery_context, journal_store)
+        except Exception:
+            reason = "Ordinary evidence association could not be recorded"
+            try:
+                _fail_job(client, con, job_id, reason)
+            finally:
+                finish(Phase.FAILED, "failed", errors.FailureCategory.INVALID_CONFIG, reason)
+            return
+
     if not targets:
         con.print("[yellow]No targets resolved — marking job done.[/yellow]")
         if journal_store is not None and record is not None:
@@ -667,6 +693,7 @@ def execute_pending_jobs(
     concurrency_budget: bool = False,
     target_budget: bool = False,
     duration_budget: int | None = None,
+    recovery_context: ordinary_recovery.Context | None = None,
 ) -> int:
     """Claim and execute all pending jobs. Returns the number of jobs found.
 
@@ -724,6 +751,7 @@ def execute_pending_jobs(
                 **({"expiring_grants": True} if expiring_grants else {}),
                 **({"concurrency_budget": True} if concurrency_budget else {}),
                 **({"target_budget": True} if target_budget else {}),
+                **({"recovery_context": recovery_context} if recovery_context is not None else {}),
                 **cast(
                     dict[str, Any],
                     {"duration_budget": duration_budget} if duration_budget is not None else {},
@@ -771,6 +799,7 @@ def run_jobs(
     concurrency_budget: bool = False,
     target_budget: bool = False,
     duration_budget: int | None = None,
+    request_ordinary_recovery: bool = False,
 ) -> None:
     """Claim and execute all pending jobs for the authenticated user."""
     if concurrency_budget and not controlled:
@@ -789,6 +818,22 @@ def run_jobs(
     except egress_context.GuardError as exc:
         console.print(f"[red]Jobs blocked:[/red] {exc}")
         raise typer.Exit(1) from exc
+    recovery_context = None
+    if request_ordinary_recovery:
+        if not execution_control.available():
+            console.print(
+                "[red]Ordinary evidence association is unavailable without controlled process-tree ownership.[/red]"
+            )
+            raise typer.Exit(2)
+        try:
+            recovery_context = ordinary_recovery.load(
+                binding.job_id, controlled=controlled, yes=yes
+            )
+        except (OSError, ValueError):
+            console.print(
+                "[red]Ordinary evidence recovery needs an unexpired local review and exact selected job.[/red]"
+            )
+            raise typer.Exit(2) from None
     report = send_heartbeat(quiet=True)
     if isinstance(report, compatibility.CompatibilityReport) and not report.compatible:
         console.print(
@@ -819,6 +864,7 @@ def run_jobs(
         **({"expiring_grants": True} if expiring_grants else {}),
         **({"concurrency_budget": True} if concurrency_budget else {}),
         **({"target_budget": True} if target_budget else {}),
+        **({"recovery_context": recovery_context} if recovery_context is not None else {}),
         **cast(
             dict[str, Any],
             {"duration_budget": duration_budget} if duration_budget is not None else {},

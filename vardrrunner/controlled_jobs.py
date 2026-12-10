@@ -88,6 +88,36 @@ class OwnedClient:
         outcome = "completed" if status == "done" else "failed"
         return self.finalize(outcome)
 
+    def associate_ordinary_recovery(self, run, context, journal):
+        from vardrrunner import ordinary_recovery
+
+        expected = {
+            "job_id": self.binding["job_id"],
+            "engagement_id": run.engagement_id,
+            "binding": context.installation["binding"],
+            "run_id": run.run_id,
+        }
+        reply = self.client.associate_ordinary_recovery(
+            self.binding["job_id"],
+            {**self.payload, "run_id": run.run_id, "installation": context.installation},
+        )
+        digest = reply.get("association_sha256") if isinstance(reply, dict) else None
+        if (
+            not isinstance(reply, dict)
+            or set(reply) != set(expected) | {"association_sha256"}
+            or any(reply[key] != value for key, value in expected.items())
+            or not ordinary_recovery.is_digest(digest)
+        ):
+            raise ValueError("Map returned a different Ordinary evidence association")
+        journal.record_ordinary_recovery(
+            run.run_id,
+            job_id=expected["job_id"],
+            engagement_id=expected["engagement_id"],
+            origin=self.base,
+            installation_binding=expected["binding"],
+            association_sha256=digest,
+        )
+
     def finalize(self, outcome: str):
         return self.client.execution_control(
             self.binding["job_id"], {**self.payload, "outcome": outcome}, finish=True

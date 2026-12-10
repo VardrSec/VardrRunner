@@ -207,6 +207,20 @@ def test_budgeted_claim_requires_explicit_reservation_receipt(scenario, reserved
             owned.claim_job("job-one")
 
 
+def test_ordinary_recovery_refuses_unavailable_process_ownership_before_connecting(
+    installed_queue_guard, monkeypatch
+):
+    monkeypatch.setattr(execution_control, "available", lambda: False)
+    heartbeat = Mock(side_effect=AssertionError("must refuse before connecting"))
+    monkeypatch.setattr(jobs, "send_heartbeat", heartbeat)
+
+    with pytest.raises(jobs.typer.Exit) as error:
+        jobs.run_jobs(controlled=True, request_ordinary_recovery=True)
+
+    assert error.value.exit_code == 2
+    heartbeat.assert_not_called()
+
+
 def test_budget_requires_controlled_before_connecting(installed_queue_guard, monkeypatch):
     import typer
 

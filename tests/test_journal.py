@@ -81,6 +81,110 @@ def test_artifact_hash_and_terminal_manifest_are_durable(tmp_path):
     assert "backend_url" not in manifest
 
 
+_ORDINARY_RECOVERY = {
+    "job_id": "job-1",
+    "engagement_id": "eng-1",
+    "origin": "https://example.invalid/api",
+    "installation_binding": "a" * 64,
+    "association_sha256": "b" * 64,
+}
+
+
+def _ordinary_recovery_run(store, job_id="job-1", *, profile=None, claim=True):
+    record = store.begin(
+        job_id=job_id,
+        engagement_id=_ORDINARY_RECOVERY["engagement_id"],
+        backend_url=_ORDINARY_RECOVERY["origin"],
+        job_type="httpx",
+        tool="httpx",
+        target_source="scope",
+        command_profile={"controlled": True} if profile is None else profile,
+    )
+    if claim:
+        for phase in (Phase.VALIDATING, Phase.TARGETS_RESOLVED, Phase.CLAIMING):
+            record = store.transition(record.run_id, phase)
+    return record
+
+
+def test_ordinary_recovery_association_is_immutable_and_retained_after_failed_upload(tmp_path):
+    path = tmp_path / "journal.sqlite3"
+    store = Journal(path)
+    record = _ordinary_recovery_run(store)
+    with closing(sqlite3.connect(path)) as con:
+        assert (
+            con.execute("SELECT 1 FROM sqlite_schema WHERE name = 'ordinary_recovery'").fetchone()
+            is None
+        )
+
+    store.record_ordinary_recovery(record.run_id, **_ORDINARY_RECOVERY)
+    store.record_ordinary_recovery(record.run_id, **_ORDINARY_RECOVERY)
+    assert store.get(record.run_id) == record
+    for changed in ({"installation_binding": "c" * 64}, {"association_sha256": "d" * 64}):
+        with pytest.raises(JournalError, match="association conflict"):
+            store.record_ordinary_recovery(record.run_id, **(_ORDINARY_RECOVERY | changed))
+
+    other = _ordinary_recovery_run(store, "job-2")
+    with pytest.raises(JournalError, match="association conflict"):
+        store.record_ordinary_recovery(other.run_id, **(_ORDINARY_RECOVERY | {"job_id": "job-2"}))
+    store.transition(record.run_id, Phase.CLAIMED)
+    store.record_ordinary_recovery(record.run_id, **_ORDINARY_RECOVERY)
+    store.transition(record.run_id, Phase.EXECUTING)
+    store.transition(record.run_id, Phase.ARTIFACT_READY)
+    store.transition(record.run_id, Phase.UPLOADING, upload_state="in_progress")
+    store.transition(record.run_id, Phase.FINALIZING, upload_state="failed")
+    store.finish(record.run_id, Phase.FAILED, status="failed")
+
+    with pytest.raises(JournalError, match="claiming or claimed"):
+        store.record_ordinary_recovery(record.run_id, **_ORDINARY_RECOVERY)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as con:
+        assert con.execute("PRAGMA user_version").fetchone() == (1,)
+        assert con.execute(
+            """SELECT runs.run_id, runs.phase, runs.upload_state, runs.pid,
+                      ordinary_recovery.installation_binding, ordinary_recovery.association_sha256
+               FROM runs JOIN ordinary_recovery USING (run_id)"""
+        ).fetchall() == [(record.run_id, "failed", "failed", None, "a" * 64, "b" * 64)]
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"run_id": "0" * 32},
+        {"job_id": "sibling"},
+        {"engagement_id": "sibling"},
+        {"origin": "https://other.invalid/api"},
+        {"installation_binding": "A" * 64},
+        {"association_sha256": "invalid"},
+    ],
+)
+def test_ordinary_recovery_refuses_mismatched_or_malformed_identity(tmp_path, changed):
+    path = tmp_path / "journal.sqlite3"
+    store = Journal(path)
+    record = _ordinary_recovery_run(store)
+    with pytest.raises(JournalError, match="ordinary recovery"):
+        store.record_ordinary_recovery(
+            **({"run_id": record.run_id, **_ORDINARY_RECOVERY} | changed)
+        )
+    with closing(sqlite3.connect(path)) as con:
+        assert (
+            con.execute("SELECT 1 FROM sqlite_schema WHERE name = 'ordinary_recovery'").fetchone()
+            is None
+        )
+
+
+def test_ordinary_recovery_requires_controlled_nonmanaged_claim(tmp_path):
+    store = Journal(tmp_path / "journal.sqlite3")
+    for index, profile in enumerate(({}, {"controlled": True, "managed_profile": "fixture"})):
+        job_id = f"job-{index}"
+        record = _ordinary_recovery_run(store, job_id, profile=profile)
+        with pytest.raises(JournalError, match="Ordinary controlled"):
+            store.record_ordinary_recovery(
+                record.run_id, **(_ORDINARY_RECOVERY | {"job_id": job_id})
+            )
+    record = _ordinary_recovery_run(store, "job-3", claim=False)
+    with pytest.raises(JournalError, match="claiming or claimed"):
+        store.record_ordinary_recovery(record.run_id, **(_ORDINARY_RECOVERY | {"job_id": "job-3"}))
+
+
 def test_atomic_json_redacts_and_leaves_no_temp_file(tmp_path):
     output = tmp_path / "audit.json"
     manifests.write_atomic_json(output, {"token": "secret", "value": "vmap_abcdefghi"})

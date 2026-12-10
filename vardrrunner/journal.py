@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import stat
 import uuid
@@ -535,6 +536,70 @@ class Journal:
         if record is None:  # pragma: no cover - transaction invariant
             raise JournalError(f"run {run_id} disappeared after claim marker")
         return record
+
+    def record_ordinary_recovery(
+        self,
+        run_id: str,
+        *,
+        job_id: str,
+        engagement_id: str,
+        origin: str,
+        installation_binding: str,
+        association_sha256: str,
+    ) -> None:
+        """Retain an authenticated recovery association without changing the run."""
+        if not all(type(value) is str and value for value in (job_id, engagement_id, origin)):
+            raise JournalError("invalid ordinary recovery run identity")
+        for value, width in ((run_id, 32), (installation_binding, 64), (association_sha256, 64)):
+            if type(value) is not str or not re.fullmatch(rf"[0-9a-f]{{{width}}}", value):
+                raise JournalError("invalid ordinary recovery association")
+
+        expected = (installation_binding, association_sha256)
+        try:
+            with self._connection() as con:
+                con.execute("BEGIN IMMEDIATE")
+                row = con.execute(
+                    """SELECT phase, pid, command_profile FROM runs
+                    WHERE run_id = ? AND job_id = ? AND engagement_id = ? AND backend_url = ?""",
+                    (run_id, job_id, engagement_id, origin),
+                ).fetchone()
+                if row is None:
+                    raise JournalError("ordinary recovery run identity mismatch")
+                if (
+                    row["phase"] not in (Phase.CLAIMING.value, Phase.CLAIMED.value)
+                    or row["pid"] is not None
+                ):
+                    raise JournalError("ordinary recovery requires a claiming or claimed run")
+                profile = json.loads(row["command_profile"])
+                if (
+                    not isinstance(profile, dict)
+                    or profile.get("controlled") is not True
+                    or ("managed_profile" in profile or "standalone_profile" in profile)
+                ):
+                    raise JournalError("ordinary recovery requires an Ordinary controlled run")
+                con.execute(
+                    """CREATE TABLE IF NOT EXISTS ordinary_recovery (
+                        run_id TEXT NOT NULL PRIMARY KEY REFERENCES runs(run_id),
+                        installation_binding TEXT NOT NULL,
+                        association_sha256 TEXT NOT NULL UNIQUE
+                    )"""
+                )
+                con.execute(
+                    """INSERT INTO ordinary_recovery (run_id, installation_binding, association_sha256)
+                    VALUES (?, ?, ?) ON CONFLICT(run_id) DO NOTHING""",
+                    (run_id, *expected),
+                )
+                retained = con.execute(
+                    """SELECT installation_binding, association_sha256
+                    FROM ordinary_recovery WHERE run_id = ?""",
+                    (run_id,),
+                ).fetchone()
+                if retained is None or tuple(retained) != expected:
+                    raise JournalError("ordinary recovery association conflict")
+        except sqlite3.IntegrityError:
+            raise JournalError("ordinary recovery association conflict") from None
+        except (sqlite3.Error, TypeError, ValueError):
+            raise JournalError("cannot retain ordinary recovery association") from None
 
     def finish(
         self,

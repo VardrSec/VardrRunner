@@ -506,6 +506,24 @@ class VardrMapClient:
         )
         return self._classified(response)
 
+    def associate_ordinary_recovery(self, job_id: str, payload: dict) -> dict:
+        """Attach evidence metadata to an already owned execution."""
+        try:
+            response = self.session.post(
+                self._url(f"/jobs/{job_id}/ordinary-recovery"),
+                json=payload,
+                timeout=(1, 1),
+                allow_redirects=False,
+            )
+        except (requests.ConnectionError, requests.Timeout):
+            response = self.session.post(
+                self._url(f"/jobs/{job_id}/ordinary-recovery"),
+                json=payload,
+                timeout=(1, 1),
+                allow_redirects=False,
+            )
+        return self._classified(response)
+
     def execution_control(self, job_id: str, payload: dict, *, finish: bool = False) -> dict:
         """No redirects or retries for capability-bearing control messages."""
         endpoint = "execution-finish" if finish else "control"
