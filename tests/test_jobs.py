@@ -633,6 +633,7 @@ def test_exact_request_prompt_has_no_write_side_effects(
     journal = tmp_path / "journal.sqlite3"
     monkeypatch.setattr(jobs_cmd, "console", Console(force_terminal=True))
     monkeypatch.setattr(jobs_cmd, "_request_has_terminal", lambda: True)
+    monkeypatch.setattr(jobs_cmd.execution_control, "available", lambda: True)
     monkeypatch.setattr(jobs_cmd.runner, "tool_available", lambda _: True)
     monkeypatch.setattr(jobs_cmd.config, "require_auth", lambda: (url, "fixture"))
     monkeypatch.setattr(jobs_cmd.config, "journal_file", lambda: journal)

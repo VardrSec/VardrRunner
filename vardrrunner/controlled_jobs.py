@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from contextlib import contextmanager
 from typing import Any
 
-from vardrrunner import api, execution_control, identity, launch_guard, target_budget
+import requests
+
+from vardrrunner import (
+    api,
+    errors,
+    execution_control,
+    identity,
+    launch_guard,
+    ordinary_recovery,
+    target_budget,
+)
 
 
 class OwnedClient:
@@ -31,6 +42,7 @@ class OwnedClient:
         self.started = 0.0
         self._claim_attempted = False
         self._claim_lock = threading.Lock()
+        self._selected_request = False
         self._monitor_attempted = False
         self.control: execution_control.Control | None = None
         self.target_binding: dict | None = None
@@ -38,7 +50,7 @@ class OwnedClient:
     def __getattr__(self, name):
         return getattr(self.client, name)
 
-    def claim_job(self, job_id: str):
+    def claim_job(self, job_id: str, *, selected_request: tuple[str, str, str] | None = None):
         with self._claim_lock:
             if self._claim_attempted:
                 raise ValueError("owned execution claim is single-use; no legacy fallback")
@@ -52,6 +64,9 @@ class OwnedClient:
             options["target_binding"] = self.target_binding
         if self.duration_seconds is not None:
             options["duration_seconds"] = self.duration_seconds
+        if selected_request is not None:
+            options["selected_request"] = selected_request
+            self._selected_request = True
         claimed = self.client.claim_controlled(job_id, runner_id, **options)
         self.binding = {"job_id": job_id, "runner_id": runner_id, "origin": self.base}
         receipt = claimed.get("execution_control", {})
@@ -91,8 +106,6 @@ class OwnedClient:
         return self.finalize(outcome)
 
     def associate_ordinary_recovery(self, run, context, journal):
-        from vardrrunner import ordinary_recovery
-
         expected = {
             "job_id": self.binding["job_id"],
             "engagement_id": run.engagement_id,
@@ -103,12 +116,25 @@ class OwnedClient:
             self.binding["job_id"],
             {**self.payload, "run_id": run.run_id, "installation": context.installation},
         )
+        # Older Map releases return the original protected receipt without a request echo.
+        if isinstance(reply, dict) and "request_id" in reply:
+            expected["request_id"] = api.ordinary_request_id(self.binding["job_id"])
+        self._retain_association(run, journal, expected, reply)
+
+    def retain_selected_association(self, run, journal, binding, reply):
+        expected = {
+            "job_id": self.binding["job_id"],
+            "engagement_id": run.engagement_id,
+            "binding": binding,
+            "run_id": run.run_id,
+            "request_id": api.ordinary_request_id(self.binding["job_id"]),
+        }
+        self._retain_association(run, journal, expected, reply)
+
+    def _retain_association(self, run, journal, expected, reply):
         if not isinstance(reply, dict):
             raise ValueError("Map returned a different Ordinary evidence association")
         digest = reply.get("association_sha256")
-        # Older Map releases return the original protected receipt without a request echo.
-        if "request_id" in reply:
-            expected["request_id"] = api.ordinary_request_id(self.binding["job_id"])
         if (
             set(reply) != set(expected) | {"association_sha256"}
             or any(reply[key] != value for key, value in expected.items())
@@ -135,11 +161,23 @@ class OwnedClient:
         if stop is None:
             receipt = self.finalize(outcome)
         else:
-            receipt = self.client.execution_control(
-                self.binding["job_id"],
-                {**self.payload, "outcome": outcome, "stop": stop},
-                finish=True,
-            )
+            payload = {**self.payload, "outcome": outcome, "stop": stop}
+            waiting = False
+            while True:
+                try:
+                    receipt = self.client.execution_control(
+                        self.binding["job_id"], payload, finish=True
+                    )
+                    break
+                except (requests.ConnectionError, requests.Timeout, errors.BackendUnavailable):
+                    if not self._selected_request:
+                        raise
+                    if not waiting:
+                        logging.warning(
+                            "Local Stop recorded. Keep this terminal open until Map reconnects."
+                        )
+                        waiting = True
+                    time.sleep(2)
         expected: dict[str, Any] = {"state": outcome}
         if stop is not None:
             expected["stop"] = stop

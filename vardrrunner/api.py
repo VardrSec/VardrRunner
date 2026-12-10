@@ -523,19 +523,29 @@ class VardrMapClient:
         concurrency_budget: bool = False,
         target_binding: dict | None = None,
         duration_seconds: int | None = None,
+        selected_request: tuple[str, str, str] | None = None,
     ) -> dict:
         """Explicit companion capability; old servers must refuse, never fall back."""
+        path = f"/jobs/{job_id}/claim"
+        request_options: dict[str, Any] = {}
+        run = {}
+        if selected_request is not None:
+            path, requested_at, run_id = selected_request
+            request_options = {"params": {"requested_at": requested_at}}
+            run = {"run_id": run_id}
         response = self.session.post(
-            self._url(f"/jobs/{job_id}/claim"),
+            self._url(path),
             json={
                 "runner_id": runner_id,
                 "origin": self.base,
+                **run,
                 **({"concurrency_budget": True} if concurrency_budget else {}),
                 **({"target_binding": target_binding} if target_binding is not None else {}),
                 **({"duration_seconds": duration_seconds} if duration_seconds is not None else {}),
             },
             timeout=(1, 1),
             allow_redirects=False,
+            **request_options,
         )
         return self._classified(response)
 

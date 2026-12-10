@@ -270,7 +270,7 @@ def _execute_one(
 
     record: RunRecord | None = None
     if controlled:
-        if journal_store is None:
+        if journal_store is None and ordinary_request is None:
             raise ValueError("controlled execution requires a durable journal")
         client = cast(
             api.VardrMapClient,
@@ -349,7 +349,7 @@ def _execute_one(
     if controlled and not execution_control.available():
         fail(
             errors.FailureCategory.UNSUPPORTED_JOB,
-            "controlled process-tree containment is currently supported on native Windows only",
+            "controlled process-tree ownership is unavailable in this Runner",
         )
         return
     if controlled and tool_type == "ffuf":
@@ -473,7 +473,7 @@ def _execute_one(
             return
 
     claim_evidence = None
-    if ordinary_request is not None and record is not None:
+    if ordinary_request is not None and record is not None and not controlled:
         claim_evidence = {
             "request_id": ordinary_recovery.request_id(job_id),
             "run_id": record.run_id,
@@ -501,7 +501,13 @@ def _execute_one(
             tool_cfg, configs.VardrGateConfig
         ):
             handlers.check_gate_case(tool_cfg.test_case, engagement_id)
-        if ordinary_request is not None:
+        if ordinary_request is not None and isinstance(client, controlled_jobs.OwnedClient):
+            if record is None:
+                raise ValueError("The selected request requires an original journal run")
+            claimed = client.claim_job(
+                job_id, selected_request=(*ordinary_request[:2], record.run_id)
+            )
+        elif ordinary_request is not None:
             claimed = client.claim_job(
                 job_id, ordinary_evidence=claim_evidence, ordinary_request=ordinary_request[:2]
             )
@@ -591,6 +597,22 @@ def _execute_one(
         )
         if claim_evidence is not None and upload_token:
             _retain_plain_claim_evidence(claimed, claim_evidence, record, journal_store)
+
+    if ordinary_request is not None and isinstance(client, controlled_jobs.OwnedClient):
+        assert journal_store is not None and record is not None
+        try:
+            client.retain_selected_association(
+                record, journal_store, ordinary_request[2], claimed.get("ordinary_execution")
+            )
+        except (ValueError, JournalError, sqlite3.Error):
+            con.print(
+                "[red]The original execution association could not be retained. No tool was started.[/red]"
+            )
+            try:
+                client.finalize_stop("uncertain")
+            except Exception:
+                logging.warning("Execution uncertainty could not be delivered to Map")
+            raise typer.Exit(1) from None
 
     if recovery_context is not None:
         try:
@@ -791,7 +813,7 @@ def _execute_one(
             "authorization_deadline",
         }
         owned = isinstance(client, controlled_jobs.OwnedClient)
-        bound_stop = recovery_context is not None
+        bound_stop = recovery_context is not None or ordinary_request is not None
         confirmed = e.tree_drained if owned else e.confirmed is True
         outcome = ("failed" if tool_failure else "cancelled") if confirmed else "uncertain"
         retained_stop = False
@@ -1037,6 +1059,7 @@ def run_request(job_id: str, engagement_id: str, binding: str, requested_at: str
             job,
             False,
             limits=limits,
+            controlled=job.get("tool_type") != "ffuf",
             ordinary_request=(path, requested_at, binding),
         )
     except (

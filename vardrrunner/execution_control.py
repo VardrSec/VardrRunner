@@ -166,9 +166,10 @@ def current() -> Control | None:
 def available() -> bool:
     if os.name == "nt":
         return True
+    from vardrrunner.queue_process_owner import active as queue_owner
     from vardrrunner.worker_lifecycle import current as worker_owner
 
-    return worker_owner() is not None
+    return worker_owner() is not None or queue_owner()
 
 
 def require_permission(control: Control) -> None:
@@ -186,8 +187,11 @@ def run(
     if not available():
         raise ExecutionStopped("controlled_process_tree_unsupported", True)
     if os.name != "nt":
+        from vardrrunner import queue_process_owner
         from vardrrunner.worker_lifecycle import current as worker_owner
 
+        if queue_process_owner.active():
+            return queue_process_owner.run(cmd, seconds, observer, control)
         owner = worker_owner()
         if owner is None:
             raise ExecutionStopped("controlled_process_tree_unsupported", True)
