@@ -706,16 +706,28 @@ class Journal:
         except (sqlite3.Error, TypeError, ValueError):
             raise JournalError("cannot retain ordinary recovery association") from None
 
-    def record_ordinary_stop(self, run_id: str, *, outcome: str, reason: str) -> None:
+    def record_ordinary_stop(
+        self, run_id: str, *, outcome: str, reason: str, bind_association: bool = False
+    ) -> dict[str, str] | None:
         """Save a confirmed observation from the original process owner before delivery to Map."""
         if outcome not in ("cancelled", "failed") or not re.fullmatch(r"[a-z][a-z_]{0,63}", reason):
             raise JournalError("invalid ordinary stop observation")
-        self._ordinary_stop(run_id, outcome, reason)
+        return self._ordinary_stop(run_id, outcome, reason, bind_association=bind_association)
 
-    def acknowledge_ordinary_stop(self, run_id: str, *, outcome: str) -> None:
-        self._ordinary_stop(run_id, outcome, None)
+    def acknowledge_ordinary_stop(
+        self, run_id: str, *, outcome: str, receipt: dict[str, str] | None = None
+    ) -> None:
+        self._ordinary_stop(run_id, outcome, None, receipt=receipt)
 
-    def _ordinary_stop(self, run_id: str, outcome: str, reason: str | None) -> None:
+    def _ordinary_stop(
+        self,
+        run_id: str,
+        outcome: str,
+        reason: str | None,
+        *,
+        bind_association: bool = False,
+        receipt: dict[str, str] | None = None,
+    ) -> dict[str, str] | None:
         with self._connection() as con:
             con.execute("BEGIN IMMEDIATE")
             row = con.execute(
@@ -730,14 +742,32 @@ class Journal:
                 or "standalone_profile" in profile
             ):
                 raise JournalError("ordinary stop requires the original controlled run")
+            if bind_association:
+                association = con.execute(
+                    "SELECT association_sha256 FROM ordinary_recovery WHERE run_id = ?", (run_id,)
+                ).fetchone()
+                if association is None or not ordinary_recovery.is_digest(association[0]):
+                    raise JournalError("ordinary stop association unavailable")
+                assert reason is not None
+                receipt = {
+                    "run_id": run_id,
+                    "association_sha256": association[0],
+                    "outcome": outcome,
+                    "reason": reason,
+                }
             observation = profile.get("ordinary_stop")
             if observation is None and reason is not None:
                 profile["ordinary_stop"] = {
                     "outcome": outcome,
                     "reason": reason,
                     "acknowledged": False,
+                    **({"receipt": receipt} if receipt is not None else {}),
                 }
-            elif not isinstance(observation, dict) or observation.get("outcome") != outcome:
+            elif (
+                not isinstance(observation, dict)
+                or observation.get("outcome") != outcome
+                or observation.get("receipt") != receipt
+            ):
                 raise JournalError("ordinary stop observation mismatch")
             elif reason is None:
                 observation["acknowledged"] = True
@@ -747,6 +777,13 @@ class Journal:
                 "UPDATE runs SET command_profile = ? WHERE run_id = ?",
                 (json.dumps(profile, sort_keys=True), run_id),
             )
+            if bind_association:
+                con.execute(
+                    "UPDATE runs SET pid = NULL, status = ?, last_event = ?, failure_reason = ? "
+                    "WHERE run_id = ?",
+                    (outcome, reason, reason, run_id),
+                )
+            return receipt
 
     def finish(
         self,

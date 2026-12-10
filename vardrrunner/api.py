@@ -571,6 +571,15 @@ class VardrMapClient:
         )
         return self._classified(response)
 
+    def execution_status(self, job_id: str) -> dict:
+        """Read the existing execution without replaying any control mutation."""
+        response = self.session.get(
+            self._url(f"/jobs/{job_id}/execution"), timeout=(1, 1), allow_redirects=False
+        )
+        if 300 <= response.status_code < 400:
+            raise requests.HTTPError("execution status was redirected", response=response)
+        return self._classified(response)
+
     def patch(self, path: str, json: dict | None = None) -> Any:
         r = self.session.patch(self._url(path), json=json, timeout=30)
         r.raise_for_status()

@@ -16,10 +16,14 @@ from vardrrunner import config, launch_guard
 class ExecutionStopped(Exception):
     """Execution ended without successful completion; partial files are retained."""
 
-    def __init__(self, reason: str, confirmed: bool, *, pid: int | None = None):
+    def __init__(
+        self, reason: str, confirmed: bool, *, pid: int | None = None, tree_drained: bool = False
+    ):
         super().__init__(reason)
         self.confirmed = confirmed
         self.pid = pid
+        # A refusal before launch can be safe without observing a running tree.
+        self.tree_drained = confirmed and tree_drained
 
 
 class Control:
@@ -47,6 +51,7 @@ class Control:
         self.grace = grace
         self.lease_deadline = lease_deadline
         self.reason = ""
+        self.tree_drained = False
         self._worker_reuse_safe = True
         self._lock = threading.Lock()
         self._close = threading.Event()
@@ -177,6 +182,7 @@ def run(
 ) -> int:
     """Own the complete process lifetime, including exceptions and leftover children."""
     require_permission(control)
+    control.tree_drained = False
     if not available():
         raise ExecutionStopped("controlled_process_tree_unsupported", True)
     if os.name != "nt":
@@ -204,12 +210,13 @@ def run(
                 reason = reason or "tool_timeout"
             code = process.poll()
             if code is not None and not process.active() and not reason:
+                control.tree_drained = True
                 return code
             if code is not None:
                 reason = reason or "descendants_after_tool_exit"
             if reason:
                 confirmed = _stop(process, control.grace)
-                raise ExecutionStopped(reason, confirmed)
+                raise ExecutionStopped(reason, confirmed, pid=process.pid, tree_drained=confirmed)
             time.sleep(0.05)
     except ExecutionStopped:
         raise

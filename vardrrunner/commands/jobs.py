@@ -790,24 +790,32 @@ def _execute_one(
             "post_creation_permission_failure",
             "authorization_deadline",
         }
-        confirmed = e.confirmed is True
-        outcome = ("failed" if tool_failure else "cancelled") if confirmed else "uncertain"
         owned = isinstance(client, controlled_jobs.OwnedClient)
+        bound_stop = recovery_context is not None
+        confirmed = e.tree_drained if owned else e.confirmed is True
+        outcome = ("failed" if tool_failure else "cancelled") if confirmed else "uncertain"
         retained_stop = False
+        stop_receipt = None
         if confirmed and owned and journal_store is not None and record is not None:
             try:
-                journal_store.record_ordinary_stop(record.run_id, outcome=outcome, reason=str(e))
+                stop_receipt = journal_store.record_ordinary_stop(
+                    record.run_id, outcome=outcome, reason=str(e), bind_association=bound_stop
+                )
             except (JournalError, sqlite3.Error):
                 logging.warning("Confirmed local stop evidence could not be retained")
+                if bound_stop:
+                    confirmed, outcome = False, "uncertain"
             else:
                 retained_stop = True
 
         acknowledged = False
         if isinstance(client, controlled_jobs.OwnedClient):
             try:
-                client.finalize_stop(outcome)
+                client.finalize_stop(outcome, stop=stop_receipt)
                 if retained_stop and journal_store is not None and record is not None:
-                    journal_store.acknowledge_ordinary_stop(record.run_id, outcome=outcome)
+                    journal_store.acknowledge_ordinary_stop(
+                        record.run_id, outcome=outcome, receipt=stop_receipt
+                    )
                     acknowledged = True
             except Exception:
                 logging.warning("Controlled execution finalization is unacknowledged")
@@ -1104,7 +1112,11 @@ def run_jobs(
             f"[red]Invalid runner resource policy:[/red] {redaction.redact_rich_exception(exc)}"
         )
         raise typer.Exit(1) from exc
+    previous = journal_store.active_for_job(binding.job_id) if binding.job_id else None
     reconcile(journal_store, client, url, console, job_id=binding.job_id)
+    if previous is not None and previous.command_profile.get("controlled") is True:
+        # A selected restart may reconcile the original run even if Map still lists it as pending.
+        return
     executed = execute_pending_jobs(
         client,
         console,

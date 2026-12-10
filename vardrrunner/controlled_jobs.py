@@ -84,7 +84,9 @@ class OwnedClient:
         if status == "done" and self.control is not None:
             reason = self.control.stop_reason()
             if reason:
-                raise execution_control.ExecutionStopped(reason, True)
+                raise execution_control.ExecutionStopped(
+                    reason, True, tree_drained=self.control.tree_drained
+                )
         outcome = "completed" if status == "done" else "failed"
         return self.finalize(outcome)
 
@@ -128,10 +130,20 @@ class OwnedClient:
             self.binding["job_id"], {**self.payload, "outcome": outcome}, finish=True
         )
 
-    def finalize_stop(self, outcome: str) -> None:
+    def finalize_stop(self, outcome: str, *, stop: dict | None = None) -> None:
         """Read the acknowledgment to this invocation's existing Stop report."""
-        receipt = self.finalize(outcome)
-        if type(receipt) is not dict or receipt != {"state": outcome}:
+        if stop is None:
+            receipt = self.finalize(outcome)
+        else:
+            receipt = self.client.execution_control(
+                self.binding["job_id"],
+                {**self.payload, "outcome": outcome, "stop": stop},
+                finish=True,
+            )
+        expected: dict[str, Any] = {"state": outcome}
+        if stop is not None:
+            expected["stop"] = stop
+        if type(receipt) is not dict or receipt != expected:
             raise ValueError("Map did not acknowledge the exact controlled Stop outcome")
 
     @contextmanager

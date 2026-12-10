@@ -14,7 +14,7 @@ from pathlib import Path
 import requests
 from rich.console import Console
 
-from vardrrunner import api, errors, handlers, redaction, resources
+from vardrrunner import api, errors, handlers, ordinary_recovery, redaction, resources
 from vardrrunner.journal import Journal, JournalError, Phase, RunRecord, normalize_backend_url
 
 
@@ -78,6 +78,60 @@ def _artifact_for(record: RunRecord) -> Path | None:
         return candidate if candidate.is_file() and candidate.stat().st_size > 0 else None
     except OSError:
         return None
+
+
+def _reconcile_ordinary_stop(store: Journal, client: api.VardrMapClient, record: RunRecord) -> bool:
+    observation = record.command_profile.get("ordinary_stop")
+    if not isinstance(observation, dict):
+        return False
+    stop = observation.get("receipt")
+    outcome, reason = observation.get("outcome"), observation.get("reason")
+    if (
+        outcome not in ("cancelled", "failed")
+        or not isinstance(reason, str)
+        or not isinstance(stop, dict)
+        or not ordinary_recovery.is_digest(stop.get("association_sha256"))
+        or stop
+        != {
+            "run_id": record.run_id,
+            "association_sha256": stop["association_sha256"],
+            "outcome": outcome,
+            "reason": reason,
+        }
+    ):
+        return False
+    try:
+        association = Journal.read_existing_ordinary_recovery(store.path, record.run_id)
+        if association is None or association[1] != stop["association_sha256"]:
+            return False
+        if observation.get("acknowledged") is not True:
+            reply = client.execution_status(record.job_id)
+            if (
+                not isinstance(reply, dict)
+                or reply.get("job_id") != record.job_id
+                or reply.get("origin") != record.backend_url
+                or reply.get("state") != outcome
+                or reply.get("stop") != stop
+            ):
+                return False
+            store.acknowledge_ordinary_stop(record.run_id, outcome=outcome, receipt=stop)
+        if outcome == "cancelled":
+            phase, category = Phase.INTERRUPTED, errors.FailureCategory.STOP_WORK
+        elif reason in {"tool_timeout", "authorization_deadline"}:
+            phase, category = Phase.FAILED, errors.FailureCategory.TOOL_TIMEOUT
+        else:
+            phase, category = Phase.FAILED, errors.FailureCategory.TOOL_FAILED
+        store.finish(
+            record.run_id,
+            phase,
+            status=outcome,
+            failure_category=category.value,
+            failure_reason=reason,
+        )
+        return True
+    except Exception:
+        # A missing read-back or an unavailable journal leaves the original fence intact.
+        return False
 
 
 def _claim_token_refused(exc: Exception) -> bool:
@@ -239,6 +293,12 @@ def reconcile(
         if record.backend_url != expected_backend:
             counts["foreign"] += 1
             continue
+        if record.command_profile.get("controlled") is True:
+            if _reconcile_ordinary_stop(store, client, record):
+                counts["recovered"] += 1
+            else:
+                counts["deferred"] += 1
+            continue
         if record.command_profile.get("claim_token_required") is True:
             if record.phase == Phase.EXECUTING and process_alive(record.pid):
                 counts["deferred"] += 1
@@ -257,12 +317,8 @@ def reconcile(
         except JournalError:
             counts["deferred"] += 1
             continue
-        if (
-            managed
-            or record.command_profile.get("controlled")
-            or record.command_profile.get("grant_policy") == "expiring/1"
-        ):
-            # Neither owned control nor grant launch proof can be reconstructed
+        if managed or record.command_profile.get("grant_policy") == "expiring/1":
+            # Managed and expiring grant launch proof cannot be reconstructed
             # from a partial artifact. Never promote these through legacy recovery.
             counts["deferred"] += 1
             continue

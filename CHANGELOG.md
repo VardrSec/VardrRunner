@@ -4,6 +4,9 @@
 
 - Open a selected Full Jobs request at the local Runner confirmation before creating a run.
 
+- Retain verified Ordinary queue termination with the original run and require
+  a matching Stop receipt when reconciling after a lost acknowledgment.
+
 - Enforce an exact signed managed job selection at the worker claim boundary.
 
 - Clarify standalone use in CLI help and describe Doctor results as prerequisite checks.

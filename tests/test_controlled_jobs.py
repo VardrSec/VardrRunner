@@ -1,5 +1,7 @@
 """Cancellation at real journal/upload boundaries; legacy behavior stays separate."""
 
+import os
+import sys
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -8,9 +10,10 @@ import pytest
 import requests
 from rich.console import Console
 
-from vardrrunner import api, configs, controlled_jobs, execution_control, resources
+from vardrrunner import api, config, configs, controlled_jobs, execution_control, resources
 from vardrrunner.commands import jobs
 from vardrrunner.journal import Journal, Phase
+from vardrrunner.recovery import reconcile
 
 
 @pytest.fixture
@@ -85,12 +88,17 @@ def execute(scenario):
 def test_late_stop_preserves_finalizing_upload_and_artifact(installed_queue_guard, scenario):
     client, store, _, handler, output = scenario
 
+    def complete_tool(*_):
+        execution_control.current().tree_drained = True
+        return output
+
     def upload(*_, **__):
         record = store.unfinished()[0]
         assert record.phase == Phase.UPLOADING
         store.request_stop(record.run_id)
         return "uploaded before local stop"
 
+    handler.execute.side_effect = complete_tool
     handler.upload.side_effect = upload
     execute(scenario)
     record = store.list()[0]
@@ -150,7 +158,7 @@ def test_unacknowledged_stop_keeps_local_fence(installed_queue_guard, scenario, 
     def stop(*_, **__):
         record = store.unfinished()[0]
         store.transition(record.run_id, Phase.EXECUTING, pid=987654)
-        raise execution_control.ExecutionStopped("local_emergency_stop", True)
+        raise execution_control.ExecutionStopped("local_emergency_stop", True, tree_drained=True)
 
     handler.execute.side_effect = stop
     contact = client.execution_control.side_effect
@@ -175,6 +183,154 @@ def test_unacknowledged_stop_keeps_local_fence(installed_queue_guard, scenario, 
     assert record.command_profile["ordinary_stop"]["acknowledged"] is False
     calls = [call for call in client.execution_control.call_args_list if call.kwargs.get("finish")]
     assert len(calls) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="uses the Ordinary native Windows execution owner")
+@pytest.mark.parametrize("observable", [True, False])
+def test_ordinary_stop_recovers_only_the_original_tree(
+    installed_queue_guard, scenario, tmp_path, monkeypatch, observable
+):
+    from vardrrunner.windows_job import WindowsJob, process_running
+
+    client, store, job, handler, _ = scenario
+    parent, child, release, exited = (
+        tmp_path / name for name in ("parent.pid", "child.pid", "release", "child-exited")
+    )
+    fixture = tmp_path / "tree.py"
+    fixture.write_text(
+        """
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+parent, child, release, exited = map(Path, sys.argv[1:5])
+if len(sys.argv) == 5:
+    parent.write_text(str(os.getpid()))
+    subprocess.Popen([sys.executable, *sys.argv, "child"])
+    while not release.exists():
+        time.sleep(0.02)
+else:
+    child.write_text(str(os.getpid()))
+    while not release.exists():
+        time.sleep(0.02)
+    time.sleep(0.4)
+    exited.touch()
+""",
+        encoding="utf-8",
+    )
+    args = [sys.executable, str(fixture), *map(str, (parent, child, release, exited))]
+    handler.execute.side_effect = lambda *_: jobs.runner._run_tool_status(
+        args, None, "inert test fixture", 8
+    )
+    binding, digest = "a" * 64, "b" * 64
+    client.associate_ordinary_recovery.side_effect = lambda job_id, payload: {
+        "job_id": job_id,
+        "engagement_id": job["engagement_id"],
+        "binding": binding,
+        "run_id": payload["run_id"],
+        "association_sha256": digest,
+    }
+    context = SimpleNamespace(installation={"binding": binding}, check=Mock())
+    draining = []
+
+    def graceful(process):
+        process.capture_members()
+        assert process.active()
+        assert not exited.exists()
+        assert "ordinary_stop" not in store.unfinished()[0].command_profile
+        draining.append(time.monotonic())
+        release.touch()
+        if not observable:
+            raise OSError("synthetic observation failure")
+
+    monkeypatch.setattr(WindowsJob, "graceful", graceful)
+    original_contact = client.execution_control.side_effect
+    delivered = {}
+
+    def contact(job_id, payload, **kwargs):
+        if not kwargs.get("finish"):
+            reply = original_contact(job_id, payload, **kwargs)
+            if child.exists() and child.stat().st_size:
+                reply["action"] = "stop"
+            return reply
+        record = store.unfinished()[0]
+        if observable:
+            assert exited.exists()
+            assert draining and time.monotonic() - draining[0] >= 0.4
+            assert not any(process_running(int(path.read_text())) for path in (parent, child))
+            assert record.pid is None
+            assert record.command_profile["ordinary_stop"]["receipt"] == payload["stop"]
+            delivered.update(
+                job_id=job_id, origin=client.base, state=payload["outcome"], stop=payload["stop"]
+            )
+        else:
+            assert payload["outcome"] == "uncertain"
+            assert "stop" not in payload
+        raise requests.ConnectionError("lost before acknowledgement")
+
+    client.execution_control.side_effect = contact
+    jobs._execute_one(
+        client,
+        Console(quiet=True),
+        job,
+        True,
+        journal_store=store,
+        backend_url=client.base,
+        controlled=True,
+        recovery_context=context,
+    )
+    record = store.unfinished()[0]
+    restarted = Journal(store.path)
+    assert restarted.get(record.run_id) == record
+    handler.upload.assert_not_called()
+    if not observable:
+        assert record.status == "uncertain"
+        assert record.pid is not None
+        assert "ordinary_stop" not in record.command_profile
+        assert reconcile(restarted, client, client.base).deferred == 1
+        client.execution_status.assert_not_called()
+        return
+
+    stop = {
+        "run_id": record.run_id,
+        "association_sha256": digest,
+        "outcome": "cancelled",
+        "reason": "remote_stop_requested",
+    }
+    assert record.command_profile["ordinary_stop"] == {
+        "outcome": "cancelled",
+        "reason": "remote_stop_requested",
+        "acknowledged": False,
+        "receipt": stop,
+    }
+    for stale in (
+        {**delivered, "stop": None},
+        {**delivered, "stop": {**stop, "run_id": "0" * 32}},
+        {**delivered, "stop": {**stop, "association_sha256": "0" * 64}},
+        {**delivered, "origin": "https://other.example.test"},
+    ):
+        client.execution_status.return_value = stale
+        assert reconcile(restarted, client, client.base).deferred == 1
+        assert restarted.get(record.run_id) == record
+
+    client.execution_status.return_value = delivered
+    monkeypatch.setattr(jobs.egress_context, "require", lambda: SimpleNamespace(job_id=record.job_id))
+    monkeypatch.setattr(jobs, "send_heartbeat", lambda **_: None)
+    monkeypatch.setattr(config, "require_auth", lambda: (client.base, "fixture"))
+    monkeypatch.setattr(config, "journal_file", lambda: store.path)
+    monkeypatch.setattr(api, "VardrMapClient", lambda *_: client)
+    poll = Mock()
+    monkeypatch.setattr(jobs, "execute_pending_jobs", poll)
+    jobs.run_jobs(yes=True, controlled=True)
+    poll.assert_not_called()
+    client.claim_controlled.assert_called_once()
+    handler.execute.assert_called_once()
+    assert len(restarted.list()) == 1
+    recovered = restarted.get(record.run_id)
+    assert recovered is not None and recovered.phase == Phase.INTERRUPTED
+    assert recovered.command_profile["ordinary_stop"]["acknowledged"] is True
 
 
 def test_expired_preparation_does_not_start_tool(scenario):
@@ -208,7 +364,9 @@ def test_cross_job_finalization_refused():
 
 def test_timeout_is_failed_not_operator_cancelled(installed_queue_guard, scenario):
     _, store, _, handler, _ = scenario
-    handler.execute.side_effect = execution_control.ExecutionStopped("tool_timeout", True)
+    handler.execute.side_effect = execution_control.ExecutionStopped(
+        "tool_timeout", True, tree_drained=True
+    )
     execute(scenario)
     assert store.list()[0].status == "failed"
     assert store.list()[0].phase == Phase.FAILED
