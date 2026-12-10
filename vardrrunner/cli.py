@@ -747,6 +747,12 @@ def jobs_run(
     )
 
 
+@jobs_app.command("run-request", hidden=True)
+def jobs_run_request(job_id: str, engagement_id: str, binding: str, requested_at: str):
+    """Open the selected Ordinary request at Runner's local confirmation."""
+    jobs.run_request(job_id, engagement_id, binding, requested_at)
+
+
 @jobs_app.command("stop")
 def jobs_stop(run_id: str = typer.Argument(..., help="Local journal run UUID")):
     """Request emergency stop of one locally owned controlled execution."""

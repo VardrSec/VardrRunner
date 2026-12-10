@@ -202,7 +202,7 @@ def load_job_environment() -> None:
 
 
 def main() -> None:
-    if sys.argv[1:3] != ["jobs", "run"]:
+    if sys.argv[1:3] not in (["jobs", "run"], ["jobs", "run-request"]):
         raise SystemExit("Use the guarded Full installation queue launcher")
     try:
         job_id = install()

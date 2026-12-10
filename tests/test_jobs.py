@@ -111,6 +111,7 @@ def _ok_response(json_data):
     """A successful requests.Response stand-in for the classified lifecycle calls."""
     r = MagicMock()
     r.ok = True
+    r.status_code = 200
     r.json.return_value = json_data
     return r
 
@@ -589,3 +590,77 @@ def test_run_jobs_generic_exception_marks_failed(installed_queue_guard, tmp_path
         jobs_cmd.run_jobs(yes=True)
 
     assert client.complete_job.call_args[0][1] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("answer", "changed", "expected_exit"),
+    [("n\n", False, 0), ("", False, 1), ("y\n", True, 1)],
+    ids=["decline", "close", "stale-at-confirmation"],
+)
+def test_exact_request_prompt_has_no_write_side_effects(
+    tmp_path, monkeypatch, answer, changed, expected_exit
+):
+    from rich.console import Console
+    from typer.testing import CliRunner
+
+    from vardrrunner import egress_context, ordinary_recovery
+    from vardrrunner.cli import app
+
+    job_id = "8fac65d9-94dc-4f85-87ef-02bb820edffa"
+    engagement = "a392c784-fdce-426a-b76a-3aad2ed5e5e4"
+    binding = "a" * 64
+    requested_at = "2026-12-10T14:00:00+00:00"
+    url = "https://vardrsec.localhost:8443/backend"
+    path = f"/engagements/{engagement}/jobs/{job_id}/ordinary-launch/{binding}"
+    job = {
+        "id": job_id,
+        "program_id": engagement,
+        "status": "pending",
+        "tool_type": "httpx",
+        "target_source": "scope",
+        "config": {},
+    }
+    request = {"job": job, "request_id": ordinary_recovery.request_id(job_id)}
+    client = MagicMock()
+    client.ordinary_request.side_effect = [
+        request,
+        {**request, "job": {**job, "status": "running"}},
+    ]
+    client.scope.return_value = {
+        "in": [{"kind": "url", "value": "https://example.test"}],
+        "out": [],
+    }
+    journal = tmp_path / "journal.sqlite3"
+    monkeypatch.setattr(jobs_cmd, "console", Console(force_terminal=True))
+    monkeypatch.setattr(jobs_cmd, "_request_has_terminal", lambda: True)
+    monkeypatch.setattr(jobs_cmd.runner, "tool_available", lambda _: True)
+    monkeypatch.setattr(jobs_cmd.config, "require_auth", lambda: (url, "fixture"))
+    monkeypatch.setattr(jobs_cmd.config, "journal_file", lambda: journal)
+    monkeypatch.setattr(jobs_cmd.api, "VardrMapClient", lambda *args, **kwargs: client)
+    monkeypatch.setattr(
+        egress_context,
+        "require",
+        lambda: egress_context.Binding(0, job_id, jobs_cmd.config.url_origin(url)),
+    )
+    decision = typer.confirm
+
+    def confirm(*args, **kwargs):
+        assert not journal.exists()
+        client.claim_job.assert_not_called()
+        client.post.assert_not_called()
+        return decision(*args, **kwargs)
+
+    monkeypatch.setattr(typer, "confirm", confirm)
+    with patch.object(jobs_cmd, "send_heartbeat") as heartbeat:
+        result = CliRunner().invoke(
+            app, ["jobs", "run-request", job_id, engagement, binding, requested_at], input=answer
+        )
+    assert result.exit_code == expected_exit, (result.output, result.exception)
+    assert "Run httpx against 1 target(s)?" in result.output
+    assert not journal.exists()
+    client.claim_job.assert_not_called()
+    client.complete_job.assert_not_called()
+    client.post.assert_not_called()
+    heartbeat.assert_not_called()
+    assert client.ordinary_request.call_count == (2 if changed else 1)
+    client.ordinary_request.assert_called_with(path, requested_at)

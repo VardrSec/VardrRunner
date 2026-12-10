@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Open a selected Full Jobs request at the local Runner confirmation before creating a run.
+
 - Enforce an exact signed managed job selection at the worker claim boundary.
 
 - Clarify standalone use in CLI help and describe Doctor results as prerequisite checks.

@@ -452,7 +452,22 @@ class VardrMapClient:
             f"HTTP {response.status_code}", response=response
         )
 
-    def claim_job(self, job_id: str, *, ordinary_evidence: dict | None = None) -> dict:
+    def ordinary_request(self, path: str, requested_at: str) -> dict:
+        response = self.session.get(
+            self._url(path),
+            params={"requested_at": requested_at},
+            timeout=30,
+            allow_redirects=False,
+        )
+        return self._classified(response)
+
+    def claim_job(
+        self,
+        job_id: str,
+        *,
+        ordinary_evidence: dict | None = None,
+        ordinary_request: tuple[str, str] | None = None,
+    ) -> dict:
         """Atomically claim a pending job.
 
         Raises :class:`~vardrrunner.errors.ClaimRace` when another runner won,
@@ -473,7 +488,11 @@ class VardrMapClient:
                 )
             }
             options["allow_redirects"] = False
-        r = self.session.post(self._url(f"/jobs/{job_id}/claim"), timeout=60, **options)
+        path = f"/jobs/{job_id}/claim"
+        if ordinary_request is not None:
+            path, requested_at = ordinary_request
+            options.update(params={"requested_at": requested_at}, allow_redirects=False)
+        r = self.session.post(self._url(path), timeout=60, **options)
         return self._classified(r)
 
     def complete_job(self, job_id: str, status: str, error: str = "") -> dict:
