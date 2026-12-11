@@ -209,7 +209,7 @@ def _artifact_document(
     if not ordinary_lines:
         return bounded(object_document(raw))
 
-    records = []
+    records: list[dict[str, Any]] = []
     for line in io.BytesIO(raw):
         _require_export(len(line) <= EXPORT_LINE_LIMIT, "json_line_size_exceeded")
         _require_export(len(records) < EXPORT_RECORD_LIMIT, "json_record_limit_exceeded")
