@@ -12,6 +12,7 @@ GET/HEAD/PUT/DELETE/OPTIONS/TRACE) — POST and PATCH are never auto-retried, so
 dropped response can't cause a double-claim, double-import, or duplicate event.
 """
 
+import json
 import math
 import platform
 import re
@@ -26,6 +27,7 @@ from urllib3.connectionpool import HTTPSConnectionPool
 from urllib3.util.retry import Retry
 
 from vardrrunner import __version__, config, egress_context, errors
+from vardrrunner.ordinary_recovery import request_id as ordinary_request_id
 
 # Statuses worth retrying: rate-limit + transient server/proxy errors.
 _RETRY_STATUSES = (429, 500, 502, 503, 504)
@@ -440,7 +442,7 @@ class VardrMapClient:
         outage. The generic get/post/patch keep raising ``requests.HTTPError``
         so existing diagnostic callers are unaffected.
         """
-        if response.ok:
+        if 200 <= response.status_code < 300:
             return response.json()
         try:
             body = response.json()
@@ -450,7 +452,22 @@ class VardrMapClient:
             f"HTTP {response.status_code}", response=response
         )
 
-    def claim_job(self, job_id: str) -> dict:
+    def ordinary_request(self, path: str, requested_at: str) -> dict:
+        response = self.session.get(
+            self._url(path),
+            params={"requested_at": requested_at},
+            timeout=30,
+            allow_redirects=False,
+        )
+        return self._classified(response)
+
+    def claim_job(
+        self,
+        job_id: str,
+        *,
+        ordinary_evidence: dict | None = None,
+        ordinary_request: tuple[str, str] | None = None,
+    ) -> dict:
         """Atomically claim a pending job.
 
         Raises :class:`~vardrrunner.errors.ClaimRace` when another runner won,
@@ -459,7 +476,23 @@ class VardrMapClient:
         subclasses for auth and backend failures. The returned dict carries a
         ``warnings`` array of advisory policy findings.
         """
-        r = self.session.post(self._url(f"/jobs/{job_id}/claim"), timeout=60)
+        options: dict[str, Any] = {}
+        if ordinary_evidence is not None:
+            options["headers"] = {
+                "X-Vardr-Ordinary-Evidence": json.dumps(
+                    ordinary_evidence,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=True,
+                    allow_nan=False,
+                )
+            }
+            options["allow_redirects"] = False
+        path = f"/jobs/{job_id}/claim"
+        if ordinary_request is not None:
+            path, requested_at = ordinary_request
+            options.update(params={"requested_at": requested_at}, allow_redirects=False)
+        r = self.session.post(self._url(path), timeout=60, **options)
         return self._classified(r)
 
     def complete_job(self, job_id: str, status: str, error: str = "") -> dict:
@@ -490,20 +523,51 @@ class VardrMapClient:
         concurrency_budget: bool = False,
         target_binding: dict | None = None,
         duration_seconds: int | None = None,
+        selected_request: tuple[str, str, str] | None = None,
     ) -> dict:
         """Explicit companion capability; old servers must refuse, never fall back."""
+        path = f"/jobs/{job_id}/claim"
+        request_options: dict[str, Any] = {}
+        run = {}
+        if selected_request is not None:
+            path, requested_at, run_id = selected_request
+            request_options = {"params": {"requested_at": requested_at}}
+            run = {"run_id": run_id}
         response = self.session.post(
-            self._url(f"/jobs/{job_id}/claim"),
+            self._url(path),
             json={
                 "runner_id": runner_id,
                 "origin": self.base,
+                **run,
                 **({"concurrency_budget": True} if concurrency_budget else {}),
                 **({"target_binding": target_binding} if target_binding is not None else {}),
                 **({"duration_seconds": duration_seconds} if duration_seconds is not None else {}),
             },
             timeout=(1, 1),
             allow_redirects=False,
+            **request_options,
         )
+        return self._classified(response)
+
+    def associate_ordinary_recovery(self, job_id: str, payload: dict) -> dict:
+        """Attach evidence metadata to an already owned execution."""
+        headers = {"X-Vardr-Ordinary-Request": ordinary_request_id(job_id)}
+        try:
+            response = self.session.post(
+                self._url(f"/jobs/{job_id}/ordinary-recovery"),
+                json=payload,
+                headers=headers,
+                timeout=(1, 1),
+                allow_redirects=False,
+            )
+        except (requests.ConnectionError, requests.Timeout):
+            response = self.session.post(
+                self._url(f"/jobs/{job_id}/ordinary-recovery"),
+                json=payload,
+                headers=headers,
+                timeout=(1, 1),
+                allow_redirects=False,
+            )
         return self._classified(response)
 
     def execution_control(self, job_id: str, payload: dict, *, finish: bool = False) -> dict:
@@ -515,6 +579,15 @@ class VardrMapClient:
             timeout=(1, 1),
             allow_redirects=False,
         )
+        return self._classified(response)
+
+    def execution_status(self, job_id: str) -> dict:
+        """Read the existing execution without replaying any control mutation."""
+        response = self.session.get(
+            self._url(f"/jobs/{job_id}/execution"), timeout=(1, 1), allow_redirects=False
+        )
+        if 300 <= response.status_code < 400:
+            raise requests.HTTPError("execution status was redirected", response=response)
         return self._classified(response)
 
     def patch(self, path: str, json: dict | None = None) -> Any:

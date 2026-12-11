@@ -10,12 +10,17 @@ done/fail); the per-tool specifics live in ``vardrrunner.handlers``.
 import dataclasses
 import json
 import logging
+import re
+import sqlite3
+import sys
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, nullcontext
 from typing import Any, cast
+from uuid import UUID
 
+import requests
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -31,6 +36,7 @@ from vardrrunner import (
     errors,
     execution_control,
     handlers,
+    ordinary_recovery,
     policy,
     redaction,
     resources,
@@ -41,7 +47,7 @@ from vardrrunner import target_budget as target_limits
 from vardrrunner import targets as targets_module
 from vardrrunner.commands.heartbeat import send_heartbeat
 from vardrrunner.commands.run import _confirm, _make_run_dir
-from vardrrunner.journal import Journal, Phase, RunRecord, utc_now
+from vardrrunner.journal import Journal, JournalError, Phase, RunRecord, utc_now
 from vardrrunner.recovery import reconcile
 
 console = Console()
@@ -125,6 +131,73 @@ def _complete_done(client: api.VardrMapClient, job_id: str, note: str = "") -> N
     _emit(client, job_id, "done", note)
 
 
+def _retain_plain_claim_evidence(
+    claimed: dict, evidence: dict, record: RunRecord, journal: Journal
+) -> None:
+    binding = evidence["installation_hint"]
+    expected = {
+        "request_id": evidence["request_id"],
+        "job_id": record.job_id,
+        "engagement_id": record.engagement_id,
+        "binding": binding,
+        "run_id": record.run_id,
+    }
+    fields = set(expected) | {"association_sha256", "claim_nonce"}
+    receipt = claimed.get("ordinary_claim_evidence")
+    if (
+        not isinstance(receipt, dict)
+        or set(receipt) != fields
+        or any(receipt[key] != value for key, value in expected.items())
+        or not ordinary_recovery.is_digest(receipt["association_sha256"])
+    ):
+        logging.warning("Ordinary claim evidence was not acknowledged by Map")
+        return
+    digest = receipt["association_sha256"]
+    nonce = receipt["claim_nonce"]
+    if not ordinary_recovery.is_digest(nonce) or digest != ordinary_recovery.claim_digest(
+        expected["request_id"],
+        record.job_id,
+        record.engagement_id,
+        record.backend_url,
+        binding,
+        record.run_id,
+        nonce,
+    ):
+        logging.warning("Ordinary claim evidence commitment was not verified")
+        return
+    try:
+        journal.record_ordinary_recovery(
+            record.run_id,
+            job_id=record.job_id,
+            engagement_id=record.engagement_id,
+            origin=record.backend_url,
+            request_id=expected["request_id"],
+            installation_binding=expected["binding"],
+            association_sha256=digest,
+            plain_claim=True,
+            claim_nonce=nonce,
+        )
+    except (JournalError, sqlite3.Error):
+        logging.warning("Ordinary claim evidence could not be retained locally")
+
+
+def _upload_failure_state(error: Exception) -> str:
+    response = error.response if isinstance(error, requests.HTTPError) else None
+    if response is not None and response.status_code in {
+        400,
+        401,
+        403,
+        404,
+        405,
+        410,
+        413,
+        415,
+        422,
+    }:
+        return "failed"
+    return "unknown"
+
+
 def _require_duration_control(seconds: int | None, controlled: bool) -> None:
     if seconds is not None and (
         not controlled or type(seconds) is not int or not 1 <= seconds <= 86400
@@ -147,12 +220,20 @@ def _execute_one(
     concurrency_budget: bool = False,
     target_budget: bool = False,
     duration_budget: int | None = None,
+    recovery_context: ordinary_recovery.Context | None = None,
+    ordinary_request: tuple[str, str, str] | None = None,
 ) -> None:
     """Run a single job through the uniform lifecycle, delegating specifics to its handler."""
     binding = egress_context.require()
     if binding.job_id is not None and job.get("id") != binding.job_id:
         raise egress_context.GuardError("job is outside this invocation's destination grant")
     _require_duration_control(duration_budget, controlled)
+    if recovery_context is not None:
+        if not execution_control.available():
+            raise ValueError(
+                "Ordinary recovery requires supported controlled process-tree ownership"
+            )
+        recovery_context.check(job, str(client.base), binding.job_id, controlled, yes)
     if expiring_grants:
         with credential_grants.required(str(client.base)):
             return _execute_one(
@@ -167,6 +248,7 @@ def _execute_one(
                 concurrency_budget=concurrency_budget,
                 target_budget=target_budget,
                 duration_budget=duration_budget,
+                recovery_context=recovery_context,
             )
     # Validate the job envelope before touching any field — a drifted/partial payload
     # must fail cleanly, not crash the loop with a KeyError.
@@ -174,7 +256,7 @@ def _execute_one(
         env = configs.JobEnvelope.from_dict(job)
     except configs.ConfigError as e:
         job_id = job.get("id")
-        if job_id:
+        if job_id and ordinary_request is None:
             _fail_job(client, con, str(job_id), f"malformed job: {e}")
         else:
             con.print(f"[red]Skipping malformed job:[/red] {redaction.redact_rich_exception(e)}")
@@ -188,7 +270,7 @@ def _execute_one(
 
     record: RunRecord | None = None
     if controlled:
-        if journal_store is None:
+        if journal_store is None and ordinary_request is None:
             raise ValueError("controlled execution requires a durable journal")
         client = cast(
             api.VardrMapClient,
@@ -196,8 +278,9 @@ def _execute_one(
                 client, concurrency_budget=concurrency_budget, duration_seconds=duration_budget
             ),
         )
-    if journal_store is not None:
-        record = journal_store.begin(
+
+    def begin_run(store: Journal) -> RunRecord:
+        started = store.begin(
             job_id=job_id,
             backend_url=backend_url or str(client.base),
             engagement_id=engagement_id,
@@ -215,11 +298,22 @@ def _execute_one(
             },
             job_schema_version=env.schema_version,
         )
-        if record.phase != Phase.DISCOVERED:
+        if started.phase != Phase.DISCOVERED:
             raise errors.RunnerError(
-                f"job {job_id} already has unfinished journal run {record.run_id}"
+                f"job {job_id} already has unfinished journal run {started.run_id}"
             )
-        record = journal_store.transition(record.run_id, Phase.VALIDATING)
+        return store.transition(started.run_id, Phase.VALIDATING)
+
+    if journal_store is not None:
+        record = begin_run(journal_store)
+
+    preview_events: list[tuple[str, str]] = []
+
+    def report_preview(kind: str, message: str) -> None:
+        if ordinary_request is None:
+            _emit(client, job_id, kind, message)
+        else:
+            preview_events.append((kind, message))
 
     def finish(
         phase: Phase,
@@ -237,6 +331,9 @@ def _execute_one(
             )
 
     def fail(category: errors.FailureCategory, reason: str) -> None:
+        if ordinary_request is not None and record is None:
+            con.print(f"[red]Request held:[/red] {redaction.redact_rich_text(reason)}")
+            raise typer.Exit(1)
         _fail_job(client, con, job_id, reason)
         finish(Phase.FAILED, "failed", category, reason)
 
@@ -252,7 +349,7 @@ def _execute_one(
     if controlled and not execution_control.available():
         fail(
             errors.FailureCategory.UNSUPPORTED_JOB,
-            "controlled process-tree containment is currently supported on native Windows only",
+            "controlled process-tree ownership is unavailable in this Runner",
         )
         return
     if controlled and tool_type == "ffuf":
@@ -304,14 +401,14 @@ def _execute_one(
         return
 
     stats = target_safety.summarize(resolved_targets, targets)
-    _emit(client, job_id, "target_stats", stats.summary())
+    report_preview("target_stats", stats.summary())
 
     # Advisory classification (loopback / link-local / cloud metadata). Shown and
     # recorded, never blocking — the operator owns where they aim, exactly as
     # with the backend's scope findings.
     for finding in target_safety.assess(targets):
         con.print(f"[yellow]⚠ {redaction.redact_rich_text(finding.describe())}[/yellow]")
-        _emit(client, job_id, "target_warning", finding.describe())
+        report_preview("target_warning", finding.describe())
 
     # Local deny rules are the one thing that blocks, and only when the operator
     # configured them. The override is an env var so it also works on this,
@@ -322,12 +419,12 @@ def _execute_one(
         allowed, denied = target_safety.apply_deny_rules(targets, rules)
         if denied and target_safety.override_enabled():
             for finding in denied:
-                _emit(client, job_id, "deny_override", finding.describe())
+                report_preview("deny_override", finding.describe())
             denied = ()
         elif denied:
             for finding in denied:
                 con.print(f"[red]blocked:[/red] {redaction.redact_rich_text(finding.describe())}")
-                _emit(client, job_id, "target_blocked", finding.describe())
+                report_preview("target_blocked", finding.describe())
             if not allowed:
                 fail(
                     errors.FailureCategory.TARGET_DENIED,
@@ -347,14 +444,54 @@ def _execute_one(
                 f"  credential {redaction.redact_rich_text(identity_id)}: approved {source} "
                 f"reference {redaction.redact_rich_text(name)}"
             )
+    if ordinary_request is not None and not targets:
+        fail(errors.FailureCategory.TARGET_VALIDATION, "No eligible targets for this request")
     if targets:
         _confirm(targets, tool_type, yes)
 
+        if ordinary_request is not None:
+            path, requested_at, _ = ordinary_request
+            if _read_request(client, path, requested_at, job_id) != job:
+                raise errors.RunnerError(
+                    "The selected request changed. Refresh Jobs and reopen it."
+                )
+            report = send_heartbeat(quiet=True)
+            if isinstance(report, compatibility.CompatibilityReport) and not report.compatible:
+                raise errors.RunnerError("Jobs blocked by backend compatibility policy")
+            journal_store = Journal(config.journal_file())
+            reconcile(journal_store, client, str(client.base), con, job_id=job_id)
+            record = begin_run(journal_store)
+            record = journal_store.transition(
+                record.run_id, Phase.TARGETS_RESOLVED, target_count=len(targets)
+            )
+            for kind, message in preview_events:
+                _emit(client, job_id, kind, message)
         try:
             resources.ensure_free_space(config.runs_dir(), limits.min_free_disk_bytes)
         except resources.ResourceLimitError as e:
             fail(errors.FailureCategory.RESOURCE_LIMIT, str(e))
             return
+
+    claim_evidence = None
+    if ordinary_request is not None and record is not None and not controlled:
+        claim_evidence = {
+            "request_id": ordinary_recovery.request_id(job_id),
+            "run_id": record.run_id,
+            "engagement_id": engagement_id,
+            "installation_hint": ordinary_request[2],
+        }
+    elif targets and not yes and not controlled and binding.job_id == job_id and record is not None:
+        try:
+            optional = ordinary_recovery.load_claim_evidence(job, binding.job_id, str(client.base))
+        except (OSError, ValueError):
+            optional = None
+        if optional is not None:
+            claim_evidence = {
+                "request_id": ordinary_recovery.request_id(job_id),
+                "run_id": record.run_id,
+                "engagement_id": engagement_id,
+                "installation_hint": optional.binding,
+            }
 
     if journal_store is not None and record is not None:
         record = journal_store.transition(record.run_id, Phase.CLAIMING)
@@ -364,7 +501,24 @@ def _execute_one(
             tool_cfg, configs.VardrGateConfig
         ):
             handlers.check_gate_case(tool_cfg.test_case, engagement_id)
-        claimed = client.claim_job(job_id)
+        if ordinary_request is not None and isinstance(client, controlled_jobs.OwnedClient):
+            if record is None:
+                raise ValueError("The selected request requires an original journal run")
+            claimed = client.claim_job(
+                job_id, selected_request=(*ordinary_request[:2], record.run_id)
+            )
+        elif ordinary_request is not None:
+            claimed = client.claim_job(
+                job_id, ordinary_evidence=claim_evidence, ordinary_request=ordinary_request[:2]
+            )
+        else:
+            claimed = client.claim_job(
+                job_id,
+                **cast(
+                    dict[str, Any],
+                    {"ordinary_evidence": claim_evidence} if claim_evidence is not None else {},
+                ),
+            )
     except credential_grants.GrantError as e:
         finish(Phase.FAILED, "not_claimed", errors.FailureCategory.INVALID_CONFIG, str(e))
         _emit(client, job_id, "blocked", str(e))
@@ -385,6 +539,8 @@ def _execute_one(
         # for them; marking it failed would destroy another runner's work.
         con.print(f"[dim]Skipping — {redaction.redact_rich_text(str(e))}[/dim]")
         finish(Phase.SKIPPED, "claim_race", errors.FailureCategory.CLAIM_RACE, str(e))
+        if ordinary_request is not None:
+            raise typer.Exit(1) from None
         return
     except errors.RunnerError as e:
         con.print(
@@ -392,6 +548,8 @@ def _execute_one(
             f"{redaction.redact_rich_text(str(e))}"
         )
         finish(Phase.FAILED, "claim_failed", e.category, str(e))
+        if ordinary_request is not None:
+            raise typer.Exit(1) from None
         return
     except Exception as e:
         # Batch boundary: an unclassified claim failure must not abort the rest of
@@ -408,6 +566,8 @@ def _execute_one(
             errors.FailureCategory.UNKNOWN,
             redaction.redact_exception(e),
         )
+        if ordinary_request is not None:
+            raise typer.Exit(1) from None
         return
 
     try:
@@ -435,6 +595,41 @@ def _execute_one(
             Phase.CLAIMED,
             claimed_at=utc_now(),
         )
+        if claim_evidence is not None and upload_token:
+            _retain_plain_claim_evidence(claimed, claim_evidence, record, journal_store)
+
+    if ordinary_request is not None and isinstance(client, controlled_jobs.OwnedClient):
+        assert journal_store is not None and record is not None
+        try:
+            client.retain_selected_association(
+                record, journal_store, ordinary_request[2], claimed.get("ordinary_execution")
+            )
+        except (ValueError, JournalError, sqlite3.Error):
+            con.print(
+                "[red]The original execution association could not be retained. No tool was started.[/red]"
+            )
+            try:
+                client.finalize_stop("uncertain")
+            except Exception:
+                logging.warning("Execution uncertainty could not be delivered to Map")
+            raise typer.Exit(1) from None
+
+    if recovery_context is not None:
+        try:
+            if (
+                not isinstance(client, controlled_jobs.OwnedClient)
+                or record is None
+                or journal_store is None
+            ):
+                raise ValueError("Owned execution and local journal required for evidence recovery")
+            client.associate_ordinary_recovery(record, recovery_context, journal_store)
+        except Exception:
+            reason = "Ordinary evidence association could not be recorded"
+            try:
+                _fail_job(client, con, job_id, reason)
+            finally:
+                finish(Phase.FAILED, "failed", errors.FailureCategory.INVALID_CONFIG, reason)
+            return
 
     if not targets:
         con.print("[yellow]No targets resolved — marking job done.[/yellow]")
@@ -572,7 +767,19 @@ def _execute_one(
                 last_event="artifact upload started",
             )
             stage = Phase.UPLOADING
-        summary = handler.upload(client, engagement_id, output, job_id=job_id)
+        try:
+            summary = handler.upload(client, engagement_id, output, job_id=job_id)
+        except Exception as upload_error:
+            if journal_store is not None and record is not None:
+                try:
+                    journal_store.transition(
+                        record.run_id,
+                        Phase.UPLOADING,
+                        upload_state=_upload_failure_state(upload_error),
+                    )
+                except (JournalError, sqlite3.Error):
+                    logging.warning("Ordinary upload evidence could not be retained locally")
+            raise
         completion_error = handler.completion_error(output)
         safe_summary = redaction.redact_text(str(summary))
         if not completion_error:
@@ -605,12 +812,33 @@ def _execute_one(
             "post_creation_permission_failure",
             "authorization_deadline",
         }
-        outcome = ("failed" if tool_failure else "cancelled") if e.confirmed else "uncertain"
+        owned = isinstance(client, controlled_jobs.OwnedClient)
+        bound_stop = recovery_context is not None or ordinary_request is not None
+        confirmed = e.tree_drained if owned else e.confirmed is True
+        outcome = ("failed" if tool_failure else "cancelled") if confirmed else "uncertain"
+        retained_stop = False
+        stop_receipt = None
+        if confirmed and owned and journal_store is not None and record is not None:
+            try:
+                stop_receipt = journal_store.record_ordinary_stop(
+                    record.run_id, outcome=outcome, reason=str(e), bind_association=bound_stop
+                )
+            except (JournalError, sqlite3.Error):
+                logging.warning("Confirmed local stop evidence could not be retained")
+                if bound_stop:
+                    confirmed, outcome = False, "uncertain"
+            else:
+                retained_stop = True
+
         acknowledged = False
         if isinstance(client, controlled_jobs.OwnedClient):
             try:
-                client.finalize(outcome)
-                acknowledged = True
+                client.finalize_stop(outcome, stop=stop_receipt)
+                if retained_stop and journal_store is not None and record is not None:
+                    journal_store.acknowledge_ordinary_stop(
+                        record.run_id, outcome=outcome, receipt=stop_receipt
+                    )
+                    acknowledged = True
             except Exception:
                 logging.warning("Controlled execution finalization is unacknowledged")
         if journal_store is not None and record is not None:
@@ -618,12 +846,12 @@ def _execute_one(
             journal_store.transition(
                 record.run_id,
                 latest.phase,
-                pid=None if e.confirmed else latest.pid or e.pid,
+                pid=None if confirmed and (not owned or retained_stop) else latest.pid or e.pid,
                 status=outcome,
                 last_event=str(e),
                 failure_reason=str(e),
             )
-            if e.confirmed and acknowledged:
+            if acknowledged:
                 category = errors.FailureCategory.STOP_WORK
                 if tool_failure:
                     category = (
@@ -634,6 +862,10 @@ def _execute_one(
                 finish(
                     Phase.FAILED if tool_failure else Phase.INTERRUPTED, outcome, category, str(e)
                 )
+        if owned and confirmed and not acknowledged:
+            con.print(
+                "[yellow]Local termination confirmed. Map acknowledgment is unverified.[/yellow]"
+            )
         con.print(f"[yellow]Execution {outcome}; partial files retained.[/yellow]")
     except resources.ResourceLimitError as e:
         _fail_job(client, con, job_id, str(e))
@@ -667,6 +899,7 @@ def execute_pending_jobs(
     concurrency_budget: bool = False,
     target_budget: bool = False,
     duration_budget: int | None = None,
+    recovery_context: ordinary_recovery.Context | None = None,
 ) -> int:
     """Claim and execute all pending jobs. Returns the number of jobs found.
 
@@ -720,13 +953,24 @@ def execute_pending_jobs(
                 journal_store=journal_store,
                 backend_url=backend_url,
                 limits=limits,
-                **({"controlled": True} if controlled else {}),
-                **({"expiring_grants": True} if expiring_grants else {}),
-                **({"concurrency_budget": True} if concurrency_budget else {}),
-                **({"target_budget": True} if target_budget else {}),
                 **cast(
                     dict[str, Any],
-                    {"duration_budget": duration_budget} if duration_budget is not None else {},
+                    {
+                        **({"controlled": True} if controlled else {}),
+                        **({"expiring_grants": True} if expiring_grants else {}),
+                        **({"concurrency_budget": True} if concurrency_budget else {}),
+                        **({"target_budget": True} if target_budget else {}),
+                        **(
+                            {"recovery_context": recovery_context}
+                            if recovery_context is not None
+                            else {}
+                        ),
+                        **(
+                            {"duration_budget": duration_budget}
+                            if duration_budget is not None
+                            else {}
+                        ),
+                    },
                 ),
             )
         except errors.StopWorkError:
@@ -763,6 +1007,74 @@ def execute_pending_jobs(
     return len(jobs_list)
 
 
+def _read_request(client: api.VardrMapClient, path: str, requested_at: str, job_id: str) -> dict:
+    response = client.ordinary_request(path, requested_at)
+    job = response.get("job") if isinstance(response, dict) else None
+    if not isinstance(job, dict) or response.get("request_id") != ordinary_recovery.request_id(
+        job_id
+    ):
+        raise errors.RunnerError("The selected request is unavailable. Refresh Jobs and reopen it.")
+    if not job.get("engagement_id") and job.get("program_id"):
+        job = {**job, "engagement_id": job["program_id"]}
+    return job
+
+
+def _request_has_terminal() -> bool:
+    return sys.stdin.isatty() and console.is_terminal
+
+
+def run_request(job_id: str, engagement_id: str, binding: str, requested_at: str) -> None:
+    """Preview the exact request and require the ordinary interactive confirmation."""
+    try:
+        guard = egress_context.require()
+        if (
+            str(UUID(job_id)) != job_id
+            or str(UUID(engagement_id)) != engagement_id
+            or not re.fullmatch(r"[0-9a-f]{64}", binding)
+            or len(requested_at) > 32
+            or guard.job_id not in (None, job_id)
+            or not _request_has_terminal()
+        ):
+            raise ValueError("Invalid local request")
+        url, key = config.require_auth()
+        if config.url_origin(url) != guard.origin:
+            raise ValueError("The request is bound to another installation endpoint")
+        path = f"/engagements/{engagement_id}/jobs/{job_id}/ordinary-launch/{binding}"
+        client = api.VardrMapClient(url, key, retries=0)
+        job = _read_request(client, path, requested_at, job_id)
+        if (
+            job.get("id") != job_id
+            or job.get("engagement_id") != engagement_id
+            or job.get("program_id") != engagement_id
+            or job.get("status") != "pending"
+            or job.get("authorization_contract_required")
+        ):
+            raise ValueError("The selected job is no longer available")
+        limits = resources.load_limits()
+        console.print(f"Request {ordinary_recovery.request_id(job_id)} for job {job_id}.")
+        console.print(f"Engagement {engagement_id}, installation {binding[:12]}.")
+        _execute_one(
+            client,
+            console,
+            job,
+            False,
+            limits=limits,
+            controlled=job.get("tool_type") != "ffuf",
+            ordinary_request=(path, requested_at, binding),
+        )
+    except (
+        errors.RunnerError,
+        egress_context.GuardError,
+        resources.ResourceLimitError,
+        requests.RequestException,
+        ValueError,
+    ):
+        console.print(
+            "[red]The local request could not proceed. Refresh Jobs and verify the installation and Runner key.[/red]"
+        )
+        raise typer.Exit(1) from None
+
+
 def run_jobs(
     yes: bool = False,
     *,
@@ -771,6 +1083,7 @@ def run_jobs(
     concurrency_budget: bool = False,
     target_budget: bool = False,
     duration_budget: int | None = None,
+    request_ordinary_recovery: bool = False,
 ) -> None:
     """Claim and execute all pending jobs for the authenticated user."""
     if concurrency_budget and not controlled:
@@ -789,6 +1102,22 @@ def run_jobs(
     except egress_context.GuardError as exc:
         console.print(f"[red]Jobs blocked:[/red] {exc}")
         raise typer.Exit(1) from exc
+    recovery_context = None
+    if request_ordinary_recovery:
+        if not execution_control.available():
+            console.print(
+                "[red]Ordinary evidence association is unavailable without controlled process-tree ownership.[/red]"
+            )
+            raise typer.Exit(2)
+        try:
+            recovery_context = ordinary_recovery.load(
+                binding.job_id, controlled=controlled, yes=yes
+            )
+        except (OSError, ValueError):
+            console.print(
+                "[red]Ordinary evidence recovery needs an unexpired local review and exact selected job.[/red]"
+            )
+            raise typer.Exit(2) from None
     report = send_heartbeat(quiet=True)
     if isinstance(report, compatibility.CompatibilityReport) and not report.compatible:
         console.print(
@@ -806,7 +1135,11 @@ def run_jobs(
             f"[red]Invalid runner resource policy:[/red] {redaction.redact_rich_exception(exc)}"
         )
         raise typer.Exit(1) from exc
+    previous = journal_store.active_for_job(binding.job_id) if binding.job_id else None
     reconcile(journal_store, client, url, console, job_id=binding.job_id)
+    if previous is not None and previous.command_profile.get("controlled") is True:
+        # A selected restart may reconcile the original run even if Map still lists it as pending.
+        return
     executed = execute_pending_jobs(
         client,
         console,
@@ -815,13 +1148,16 @@ def run_jobs(
         backend_url=url,
         limits=limits,
         client_factory=lambda: api.VardrMapClient(url, key),
-        **({"controlled": True} if controlled else {}),
-        **({"expiring_grants": True} if expiring_grants else {}),
-        **({"concurrency_budget": True} if concurrency_budget else {}),
-        **({"target_budget": True} if target_budget else {}),
         **cast(
             dict[str, Any],
-            {"duration_budget": duration_budget} if duration_budget is not None else {},
+            {
+                **({"controlled": True} if controlled else {}),
+                **({"expiring_grants": True} if expiring_grants else {}),
+                **({"concurrency_budget": True} if concurrency_budget else {}),
+                **({"target_budget": True} if target_budget else {}),
+                **({"recovery_context": recovery_context} if recovery_context is not None else {}),
+                **({"duration_budget": duration_budget} if duration_budget is not None else {}),
+            },
         ),
     )
     if executed == 0:

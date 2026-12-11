@@ -28,5 +28,8 @@ RUN if [ -e /run/vardr-worker-ready ] || [ -L /run/vardr-worker-ready ]; then \
 COPY --from=owner-build /vardr-worker-owner /usr/local/bin/vardr-worker-owner
 COPY vardrrunner /opt/runner/vardrrunner
 RUN python -I -c "import pathlib,shutil,vardrrunner; shutil.copytree('/opt/runner/vardrrunner', pathlib.Path(vardrrunner.__file__).parent, dirs_exist_ok=True)"
+# Advertise only after the installed target-free entrypoint and signer imports resolve.
+RUN python -I -c "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey; from vardrrunner.local_diagnostic import sign_diagnostic, verify_diagnostic"
+LABEL io.vardrsec.local-diagnostic="1"
 ENTRYPOINT ["/usr/local/bin/vardr-worker-owner"]
 CMD []

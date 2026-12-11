@@ -202,7 +202,7 @@ def load_job_environment() -> None:
 
 
 def main() -> None:
-    if sys.argv[1:3] != ["jobs", "run"]:
+    if sys.argv[1:3] not in (["jobs", "run"], ["jobs", "run-request"]):
         raise SystemExit("Use the guarded Full installation queue launcher")
     try:
         job_id = install()
@@ -222,11 +222,15 @@ def main() -> None:
     # Import the application only after dropping privilege. Keep the manager in
     # this interpreter. On exec the kernel replaces a child's saved GID with its
     # effective (ordinary) GID, so tools cannot mark a management socket.
-    from vardrrunner import egress_context
+    from vardrrunner import egress_context, queue_process_owner
     from vardrrunner.cli import app
 
     egress_context.activate(job_id, os.environ["VARDRMAP_URL"])
-    app(prog_name="vardrrunner")
+    if sys.argv[1:3] == ["jobs", "run-request"]:
+        with queue_process_owner.activate():
+            app(prog_name="vardrrunner")
+    else:
+        app(prog_name="vardrrunner")
 
 
 if __name__ == "__main__":

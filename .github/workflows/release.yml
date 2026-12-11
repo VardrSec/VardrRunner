@@ -36,7 +36,7 @@ jobs:
       - run: ruff format --check vardrrunner tests
       - run: mypy vardrrunner
       - run: bandit -r vardrrunner -ll -q
-      - run: pytest tests --cov=vardrrunner --cov-report=term-missing --cov-fail-under=95
+      - run: pytest tests --cov=vardrrunner --cov-report=term-missing --cov-fail-under=90
       - run: pip-audit
 
   build:

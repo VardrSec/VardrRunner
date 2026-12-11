@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -18,7 +19,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from vardrrunner import config, manifests, redaction, resources
+from vardrrunner import config, manifests, ordinary_recovery, redaction, resources
 from vardrrunner.journal import TERMINAL_PHASES, Journal, JournalError, RunRecord
 from vardrrunner.windows_export import WindowsExport, WindowsExportError
 
@@ -27,6 +28,18 @@ console = Console()
 EXPORT_ARTIFACT_LIMIT = 8 * 1024**2
 EXPORT_METADATA_LIMIT = 1024**2
 EXPORT_JSON_DEPTH = 12
+EXPORT_LINE_LIMIT = 512 * 1024
+EXPORT_RECORD_LIMIT = 50_000
+_ORDINARY_LINE_ARTIFACTS = {
+    "httpx": "httpx.jsonl",
+    "subfinder": "subfinder_httpx.jsonl",
+    "dnsx": "dnsx_httpx.jsonl",
+    "katana": "katana_import.jsonl",
+    "gau": "gau_import.jsonl",
+    "ffuf": "ffuf_import.jsonl",
+    "naabu": "naabu.json",
+}
+_UNSAFE_JSON_KEY = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
 
 
 class ExportError(RuntimeError):
@@ -50,8 +63,47 @@ def _plain_components(path: Path) -> None:
         )
 
 
+def _ordinary_line_association(record: RunRecord, path: Path) -> tuple[str, str] | None:
+    if (
+        record.job_type != record.tool
+        or _ORDINARY_LINE_ARTIFACTS.get(record.tool) != Path(record.artifact_path or "").name
+        or not record.claimed_at
+    ):
+        return None
+    profile = record.command_profile
+    if (
+        not isinstance(profile, dict)
+        or "managed_profile" in profile
+        or "standalone_profile" in profile
+        or (
+            profile.get("controlled") is not True
+            and profile.get("claim_token_required") is not True
+        )
+    ):
+        return None
+    association = profile.get("ordinary_evidence")
+    if (
+        not isinstance(association, dict)
+        or set(association) != {"request_id", "installation_binding", "association_sha256"}
+        or association["request_id"] != ordinary_recovery.request_id(record.job_id)
+        or not ordinary_recovery.is_digest(association["installation_binding"])
+        or not ordinary_recovery.is_digest(association["association_sha256"])
+    ):
+        return None
+    expected = (association["installation_binding"], association["association_sha256"])
+    return (
+        expected
+        if Journal.read_existing_ordinary_recovery(path, record.run_id) == expected
+        else None
+    )
+
+
 def _artifact_document(
-    record: RunRecord, maximum: int, windows: WindowsExport | None = None
+    record: RunRecord,
+    maximum: int,
+    windows: WindowsExport | None = None,
+    *,
+    ordinary_lines: bool = False,
 ) -> dict:
     _require_export(bool(record.run_dir and record.artifact_path), "artifact_unavailable")
     root, source = (
@@ -68,12 +120,16 @@ def _artifact_document(
         "artifact_digest_unavailable",
     )
     if windows is not None:
-        raw = windows.read_source(root, source, maximum)
+        raw = windows.read_source(
+            root, source, maximum, **({"ordinary_lines": True} if ordinary_lines else {})
+        )
     else:
         _plain_components(root)
         _plain_components(source)
         _require_export(
-            root.is_dir() and source.parent == root and source.suffix.lower() == ".json",
+            root.is_dir()
+            and source.parent == root
+            and (source.suffix.lower() == ".json" or ordinary_lines and source.suffix == ".jsonl"),
             "artifact_path_unsupported",
         )
         before = source.lstat()
@@ -121,20 +177,44 @@ def _artifact_document(
     def constant(_):
         raise ExportError("nonfinite_json")
 
-    document = json.loads(
-        raw.decode("utf-8"), object_pairs_hook=pairs, parse_float=finite, parse_constant=constant
-    )
-    _require_export(isinstance(document, dict), "artifact_shape_unsupported")
+    def object_document(data):
+        parsed = json.loads(
+            data.decode("utf-8"),
+            object_pairs_hook=pairs,
+            parse_float=finite,
+            parse_constant=constant,
+        )
+        _require_export(isinstance(parsed, dict), "artifact_shape_unsupported")
+        return parsed
 
     def bounded(value, depth=0):
         _require_export(depth <= EXPORT_JSON_DEPTH, "json_depth_exceeded")
-        for child in (
-            value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
-        ):
-            bounded(child, depth + 1)
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if ordinary_lines:
+                    _require_export(
+                        0 < len(key) <= 256
+                        and _UNSAFE_JSON_KEY.search(key) is None
+                        and redaction.redact_url(key) == key,
+                        "unsupported_json_key",
+                    )
+                value[key] = bounded(child, depth + 1)
+        elif isinstance(value, list):
+            for index, child in enumerate(value):
+                value[index] = bounded(child, depth + 1)
+        elif ordinary_lines and isinstance(value, str):
+            return redaction.redact_url(value)
+        return value
 
-    bounded(document)
-    return document
+    if not ordinary_lines:
+        return bounded(object_document(raw))
+
+    records: list[dict[str, Any]] = []
+    for line in io.BytesIO(raw):
+        _require_export(len(line) <= EXPORT_LINE_LIMIT, "json_line_size_exceeded")
+        _require_export(len(records) < EXPORT_RECORD_LIMIT, "json_record_limit_exceeded")
+        records.append(bounded(object_document(line), 2))
+    return {"records": records}
 
 
 def _private_directories_supported() -> bool:
@@ -190,7 +270,21 @@ def export_run(
             )
             limits = resources.load_limits()
             maximum = min(EXPORT_ARTIFACT_LIMIT, limits.max_artifact_bytes)
-            document = _artifact_document(record, maximum, windows)
+            association = (
+                _ordinary_line_association(record, path) if artifact_projector is None else None
+            )
+
+            def fresh() -> None:
+                _require_export(Journal.read_existing(path, run_id) == record, "record_changed")
+                if association is not None:
+                    _require_export(
+                        Journal.read_existing_ordinary_recovery(path, run_id) == association,
+                        "record_changed",
+                    )
+
+            document = _artifact_document(
+                record, maximum, windows, ordinary_lines=association is not None
+            )
             if artifact_projector is not None:
                 # Trusted internal projections reuse the same source integrity and publisher.
                 document = artifact_projector(record, document)
@@ -208,7 +302,11 @@ def export_run(
                     {
                         "code": "redacted_export",
                         "source_artifact_sha256": record.artifact_sha256 or "",
-                        "message": "Redacted derivative; original recorded provenance is in audit.json.",
+                        "message": (
+                            "Redacted JSON Lines derivative in records; original provenance is in audit.json."
+                            if association is not None
+                            else "Redacted derivative; original recorded provenance is in audit.json."
+                        ),
                     },
                 ],
             )
@@ -235,12 +333,8 @@ def export_run(
                 output.parent,
                 limits.min_free_disk_bytes + len(artifact) + len(audit) + len(manifest),
             )
-            _require_export(Journal.read_existing(path, run_id) == record, "record_changed")
+            fresh()
             if windows is not None:
-
-                def fresh() -> None:
-                    _require_export(Journal.read_existing(path, run_id) == record, "record_changed")
-
                 windows.publish(output, (artifact, audit, manifest), fresh)
             else:
                 output.mkdir(mode=0o700)
@@ -266,7 +360,7 @@ def export_run(
                         "export_integrity_mismatch",
                     )
                     manifests.write_exclusive(Path("audit.json"), audit, directory_fd=directory)
-                    _require_export(Journal.read_existing(path, run_id) == record, "record_changed")
+                    fresh()
                     _plain_components(output)
                     current = output.lstat()
                     _require_export(

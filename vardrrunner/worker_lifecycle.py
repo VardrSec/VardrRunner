@@ -269,7 +269,8 @@ class WorkerOwner:
                 if code is not None and self._empty_children():
                     self._drained = True
                     if reason:
-                        raise execution_control.ExecutionStopped(reason, True)
+                        raise execution_control.ExecutionStopped(reason, True, tree_drained=True)
+                    control.tree_drained = True
                     self._normal_return = True
                     return code
                 if reason:
@@ -287,7 +288,9 @@ class WorkerOwner:
                         code = process.poll()
                         if code is not None and self._empty_children():
                             self._drained = True
-                            raise execution_control.ExecutionStopped(reason, True)
+                            raise execution_control.ExecutionStopped(
+                                reason, True, tree_drained=True
+                            )
                         time.sleep(0.02)
                     raise execution_control.ExecutionStopped(reason, False, pid=process.pid)
                 time.sleep(0.02)

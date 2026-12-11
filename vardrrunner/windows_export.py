@@ -358,10 +358,17 @@ class WindowsExport:
         _need(len(data) <= maximum, "artifact_size_unsupported")
         return bytes(data)
 
-    def read_source(self, root: Path, source: Path, maximum: int) -> bytes:
+    def read_source(
+        self, root: Path, source: Path, maximum: int, *, ordinary_lines: bool = False
+    ) -> bytes:
         root_path, source_path = _path(root), _path(source)
         _need(
-            source_path.parent == root_path and source_path.suffix.lower() == ".json",
+            source_path.parent == root_path
+            and (
+                source_path.suffix.lower() == ".json"
+                or ordinary_lines
+                and source_path.suffix == ".jsonl"
+            ),
             "artifact_path_unsupported",
         )
         self._parents(root_path)
