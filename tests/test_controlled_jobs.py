@@ -316,7 +316,9 @@ else:
         assert restarted.get(record.run_id) == record
 
     client.execution_status.return_value = delivered
-    monkeypatch.setattr(jobs.egress_context, "require", lambda: SimpleNamespace(job_id=record.job_id))
+    monkeypatch.setattr(
+        jobs.egress_context, "require", lambda: SimpleNamespace(job_id=record.job_id)
+    )
     monkeypatch.setattr(jobs, "send_heartbeat", lambda **_: None)
     monkeypatch.setattr(config, "require_auth", lambda: (client.base, "fixture"))
     monkeypatch.setattr(config, "journal_file", lambda: store.path)
