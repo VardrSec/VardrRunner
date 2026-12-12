@@ -1,6 +1,6 @@
 name: Release
 
-# Tag-driven release: push a `vX.Y.Z` tag to verify, build, attest, and publish.
+# The repository owner authorizes a release by pushing a protected vX.Y.Z tag.
 on:
   push:
     tags: ["v*"]
@@ -14,6 +14,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify tagged commit is on main
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"

@@ -334,35 +334,75 @@ def _remove_private_job(directory: Path, path: Path) -> None:
 
 def _write_private_job(payload: dict) -> tuple[Path, Path]:
     """Write a VardrGate job into a user-private, crash-recoverable directory."""
+    return _write_private_input("job.json", json.dumps(payload))
+
+
+def _write_private_input(filename: str, payload: str) -> tuple[Path, Path]:
     cleanup_sensitive_temp_dirs()
-    directory = Path(tempfile.mkdtemp(prefix=f"{_SENSITIVE_TEMP_PREFIX}{os.getpid()}-")).resolve()
-    path = directory / "job.json"
+    prefix = f"{_SENSITIVE_TEMP_PREFIX}{os.getpid()}-"
+    if os.name == "nt":
+        from vardrrunner.windows_private_input import create_private_directory
+
+        directory = create_private_directory(Path(tempfile.gettempdir()).resolve(), prefix)
+    else:
+        directory = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
+    path = directory / filename
     try:
         if os.name != "nt":
             directory.chmod(stat.S_IRWXU)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, stat.S_IRUSR | stat.S_IWUSR)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(payload, handle)
+            handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
     except BaseException:
         try:
             _remove_private_job(directory, path)
         except OSError as cleanup_error:
-            raise ToolError(
-                "could not remove incomplete sensitive VardrGate job data"
-            ) from cleanup_error
+            raise ToolError("could not remove incomplete sensitive tool input") from cleanup_error
         raise
     return path, directory
 
 
-def _run_tool(cmd: list[str], temp_file: str | None, tool: str, timeout: int | None) -> None:
+def _write_header_input(tool: str, headers: tuple[str, ...]) -> tuple[str, Path, Path]:
+    # Validate direct callers as well as queued jobs before writing line-based files.
+    try:
+        headers = configs._parse_headers(headers)
+    except configs.ConfigError:
+        raise ToolError("invalid request headers") from None
+    if tool == "ffuf":
+        flag, filename = "-config", "headers.toml"
+        payload = "[HTTP]\nHeaders = " + json.dumps(headers, ensure_ascii=False) + "\n"
+    elif tool == "httpx":
+        flag, filename = "-config", "headers.yaml"
+        payload = json.dumps({"header": headers})
+    elif tool == "dalfox":
+        flag, filename = "--config", "headers.json"
+        payload = json.dumps({"scan": {"headers": headers}})
+    elif tool in {"nuclei", "katana"}:
+        # Nuclei and Katana accept one header per line at a file path passed to -H.
+        flag, filename = "-H", "headers.txt"
+        payload = "\n".join(headers) + "\n"
+    else:
+        raise ToolError("tool does not support private request headers")
+    path, directory = _write_private_input(filename, payload)
+    return flag, path, directory
+
+
+def _run_tool(
+    cmd: list[str],
+    temp_file: str | None,
+    tool: str,
+    timeout: int | None,
+    *,
+    headers: tuple[str, ...] = (),
+) -> None:
     """Run an allowlisted command with a timeout, always cleaning up the temp file.
 
     Raises ToolTimeout (after killing the process) if the run exceeds the limit.
     Raises ToolError on any non-zero exit code — callers must not treat failure as success.
     """
-    _run_tool_status(cmd, temp_file, tool, timeout)
+    _run_tool_status(cmd, temp_file, tool, timeout, headers=headers)
 
 
 def _run_tool_status(
@@ -371,6 +411,8 @@ def _run_tool_status(
     tool: str,
     timeout: int | None,
     ok_codes: tuple[int, ...] = (0,),
+    *,
+    headers: tuple[str, ...] = (),
 ) -> int:
     """Run an allowlisted command and return its exit code, which must be in ``ok_codes``.
 
@@ -384,7 +426,11 @@ def _run_tool_status(
     """
     seconds = _resolve_timeout(timeout)
     observer = _PROCESS_OBSERVER.get()
+    header_path = header_dir = None
     try:
+        if headers:
+            flag, header_path, header_dir = _write_header_input(tool, headers)
+            cmd = [*cmd, flag, str(header_path)]
         control = execution_control.current()
         if control is not None:
             returncode = execution_control.run(cmd, seconds, observer, control)
@@ -414,8 +460,12 @@ def _run_tool_status(
             f"{tool} timed out after {seconds}s and its process tree was killed"
         ) from e
     finally:
-        if temp_file:
-            Path(temp_file).unlink(missing_ok=True)
+        try:
+            if header_dir is not None and header_path is not None:
+                _remove_private_job(header_dir, header_path)
+        finally:
+            if temp_file:
+                Path(temp_file).unlink(missing_ok=True)
     if returncode not in ok_codes:
         raise ToolError(f"{tool} exited with code {returncode}")
     return returncode
@@ -683,9 +733,7 @@ def run_ffuf(
         cmd += ["-e", ",".join(extensions)]
     if match_codes:
         cmd += ["-mc", match_codes]
-    for header in headers:
-        cmd += ["-H", header]
-    return _run_tool(cmd, None, "ffuf", timeout)
+    return _run_tool(cmd, None, "ffuf", timeout, headers=headers)
 
 
 def run_httpx(
@@ -698,7 +746,7 @@ def run_httpx(
     """Run httpx against a list of targets. Output is JSONL written to output_path.
 
     ``rate`` caps requests per second (httpx ``-rate-limit``); left unset, httpx
-    uses its own default. ``headers`` are added one per ``-H``.
+    uses its own default. Headers are read from a private input file.
     """
     with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as tmp:
         tmp.write("\n".join(targets))
@@ -715,9 +763,7 @@ def run_httpx(
     ]
     if rate is not None:
         cmd += ["-rate-limit", str(rate)]
-    for header in headers:
-        cmd += ["-H", header]
-    return _run_tool(cmd, targets_file, "httpx", timeout)
+    return _run_tool(cmd, targets_file, "httpx", timeout, headers=headers)
 
 
 def run_nuclei(
@@ -732,7 +778,7 @@ def run_nuclei(
     """Run nuclei against a list of targets. Output is JSONL written to output_path.
 
     ``rate`` caps requests per second (nuclei ``-rate-limit``); left unset, nuclei
-    uses its own default. ``headers`` are added one per ``-H``.
+    uses its own default. Headers are read from a private input file.
     """
     with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as tmp:
         tmp.write("\n".join(targets))
@@ -749,8 +795,6 @@ def run_nuclei(
     ]
     if rate is not None:
         cmd += ["-rate-limit", str(rate)]
-    for header in headers:
-        cmd += ["-H", header]
     # For a managed nuclei, keep its templates under ~/.vardrmap/data so the whole
     # install lives in one place the operator can find and delete. A PATH nuclei is
     # left alone: it already has templates wherever the operator installed them, and
@@ -764,7 +808,7 @@ def run_nuclei(
     if templates:
         cmd += ["-t", templates]
 
-    return _run_tool(cmd, targets_file, "nuclei", timeout)
+    return _run_tool(cmd, targets_file, "nuclei", timeout, headers=headers)
 
 
 def run_nmap(
@@ -924,7 +968,7 @@ def run_katana(
     katana's default field scope keeps the crawl on each target's root domain, so
     a crawl does not wander onto third-party sites a page links to. ``rate`` caps
     requests per second (katana ``-rate-limit``); left unset, katana uses its own
-    default. ``headers`` are added one per ``-H``.
+    default. Headers are read from a private input file.
     """
     with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as tmp:
         tmp.write("\n".join(targets))
@@ -945,11 +989,9 @@ def run_katana(
     ]
     if rate is not None:
         cmd += ["-rate-limit", str(rate)]
-    for header in headers:
-        cmd += ["-H", header]
     if js_crawl:
         cmd.append("-js-crawl")
-    return _run_tool(cmd, targets_file, "katana", timeout)
+    return _run_tool(cmd, targets_file, "katana", timeout, headers=headers)
 
 
 def run_gau(
@@ -1034,11 +1076,11 @@ def run_dalfox(
         "--silence",
         "--no-color",
     ]
-    for header in headers:
-        cmd += ["-H", header]
     if not mining:
         cmd.append("--skip-mining")
-    return _run_tool_status(cmd, targets_file, "dalfox", timeout, ok_codes=DALFOX_OK_EXIT_CODES)
+    return _run_tool_status(
+        cmd, targets_file, "dalfox", timeout, ok_codes=DALFOX_OK_EXIT_CODES, headers=headers
+    )
 
 
 def run_vardrgate(

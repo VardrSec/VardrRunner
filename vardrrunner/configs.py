@@ -174,7 +174,7 @@ def _parse_headers(raw) -> tuple[str, ...]:
     Accepts a dict ``{"Name": "value"}`` or a list of ``"Name: value"`` strings.
     A header name must be an HTTP token and a value may not contain a control
     character, which closes off header- and request-line injection through a job
-    config. Returns a tuple ready to pass one-per-``-H`` to a tool.
+    config. Returns a tuple ready for the tool's private input file.
     """
     if raw is None or raw == "":
         return ()

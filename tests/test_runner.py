@@ -3,6 +3,7 @@ Tests for the safe subprocess runner. Tools are mocked — we test argument
 construction and wildcard handling, not actual tool execution.
 """
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -210,43 +211,75 @@ def _flag_value(args, flag):
     return args[args.index(flag) + 1]
 
 
-def test_rate_and_headers_reach_httpx_nuclei_katana(tmp_path):
-    for fn in (runner.run_httpx, runner.run_nuclei, runner.run_katana):
-        args = _argv_for(fn, tmp_path, rate=25, headers=("X-Bug-Bounty: me", "X-Trace: 1"))
-        assert _flag_value(args, "-rate-limit") == "25", fn.__name__
-        # Each header is passed as its own -H occurrence, not merged.
-        h_values = [args[i + 1] for i, a in enumerate(args) if a == "-H"]
-        assert h_values == ["X-Bug-Bounty: me", "X-Trace: 1"], fn.__name__
+@pytest.mark.parametrize(
+    ("scan", "flag"),
+    [(runner.run_httpx, "-config"), (runner.run_nuclei, "-H"), (runner.run_katana, "-H")],
+)
+def test_rate_and_private_headers_reach_httpx_nuclei_katana(tmp_path, scan, flag):
+    headers = ("Authorization: Bearer synthetic-secret", "Cookie: session=private")
+    with patch("vardrrunner.runner._spawn_tool") as spawn:
+
+        def observe(args):
+            assert _flag_value(args, "-rate-limit") == "25"
+            assert not any(header in args for header in headers)
+            path = Path(_flag_value(args, flag))
+            saved = path.read_text(encoding="utf-8")
+            if scan is runner.run_httpx:
+                assert json.loads(saved) == {"header": list(headers)}
+            else:
+                assert saved.splitlines() == list(headers)
+            return _mock_tool_process()
+
+        spawn.side_effect = observe
+        scan(["https://example.com"], tmp_path / "out.jsonl", rate=25, headers=headers)
+        args = spawn.call_args.args[0]
+    assert not Path(_flag_value(args, flag)).exists()
 
 
 def test_rate_limit_is_omitted_when_unset(tmp_path):
     for fn in (runner.run_httpx, runner.run_nuclei, runner.run_katana):
         args = _argv_for(fn, tmp_path)
-        assert "-rate-limit" not in args and "-H" not in args, fn.__name__
+        assert not {"-rate-limit", "-H", "-config"} & set(args), fn.__name__
 
 
 def test_headers_reach_ffuf(tmp_path):
-    process = _mock_tool_process()
-    with patch("vardrrunner.runner._spawn_tool", return_value=process) as mock_spawn:
+    header = "Authorization: Bearer synthetic-secret"
+    with patch("vardrrunner.runner._spawn_tool") as mock_spawn:
+
+        def observe(args):
+            assert header not in args
+            assert Path(_flag_value(args, "-config")).read_text(encoding="utf-8") == (
+                f'[HTTP]\nHeaders = ["{header}"]\n'
+            )
+            return _mock_tool_process()
+
+        mock_spawn.side_effect = observe
         runner.run_ffuf(
             "https://example.com",
             tmp_path / "o.json",
             tmp_path / "w.txt",
-            headers=("X-Bug-Bounty: me",),
+            headers=(header,),
         )
         args = mock_spawn.call_args[0][0]
-    assert _flag_value(args, "-H") == "X-Bug-Bounty: me"
+    assert not Path(_flag_value(args, "-config")).exists()
     assert _flag_value(args, "-rate") == "50"  # ffuf's rate cap is still always present
 
 
 def test_headers_reach_dalfox(tmp_path):
-    process = _mock_tool_process()
-    with patch("vardrrunner.runner._spawn_tool", return_value=process) as mock_spawn:
-        runner.run_dalfox(
-            ["https://example.com/?q=1"], tmp_path / "o.json", headers=("X-Bug-Bounty: me",)
-        )
+    header = "Cookie: session=private"
+    with patch("vardrrunner.runner._spawn_tool") as mock_spawn:
+
+        def observe(args):
+            assert header not in args
+            saved = Path(_flag_value(args, "--config")).read_text(encoding="utf-8")
+            assert json.loads(saved) == {"scan": {"headers": [header]}}
+            return _mock_tool_process(2)
+
+        mock_spawn.side_effect = observe
+        with pytest.raises(runner.ToolError, match="dalfox exited with code 2"):
+            runner.run_dalfox(["https://example.com/?q=1"], tmp_path / "o.json", headers=(header,))
         args = mock_spawn.call_args[0][0]
-    assert _flag_value(args, "-H") == "X-Bug-Bounty: me"
+    assert not Path(_flag_value(args, "--config")).exists()
 
 
 def test_run_dnsx_uses_arg_list(tmp_path):
@@ -686,6 +719,7 @@ def test_write_private_job_removes_directory_when_creation_fails(tmp_path):
     with (
         patch("vardrrunner.runner.cleanup_sensitive_temp_dirs"),
         patch("vardrrunner.runner.tempfile.mkdtemp", return_value=str(directory)),
+        patch("vardrrunner.windows_private_input.create_private_directory", return_value=directory),
         patch("vardrrunner.runner.os.open", side_effect=OSError("denied")),
     ):
         with pytest.raises(OSError):

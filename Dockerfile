@@ -210,7 +210,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /opt/runner
 COPY pyproject.toml README.md LICENSE ./
 COPY vardrrunner ./vardrrunner
-RUN pip install --no-cache-dir . \
+COPY container/requirements-build.txt container/requirements-core.txt /tmp/runner-locks/
+RUN python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/runner-locks/requirements-core.txt \
+    && python -m venv /tmp/runner-build \
+    && /tmp/runner-build/bin/python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/runner-locks/requirements-build.txt \
+    && /tmp/runner-build/bin/python -m pip wheel --no-index --no-deps --no-build-isolation --wheel-dir /tmp/runner-wheel . \
+    && python -m pip install --no-cache-dir --no-index --no-deps /tmp/runner-wheel/*.whl \
+    && python -m pip check \
+    && rm -rf /tmp/runner-build /tmp/runner-wheel /tmp/runner-locks \
     && useradd --uid 10001 --create-home runner \
     && mkdir -p /home/runner/.vardrmap \
     && chown runner:runner /home/runner/.vardrmap \
@@ -254,7 +261,7 @@ COPY --from=libpcap-build /out/source/ /
 
 # Optional tool-enabled target; the default final target remains CLI-only.
 # Supply the pinned Gate source as BuildKit's named `gate` context.
-FROM golang:1.27.4@sha256:08bcb99a38f85a265f9a93d1d3323e2440eec333380f3ea26ee0dec9264bb41c AS gate-build
+FROM golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS gate-build
 ENV GODEBUG=http2client=0
 WORKDIR /src
 COPY --from=gate . .
@@ -446,7 +453,10 @@ RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -static -fstack-protector-strong \
 FROM base AS toolkit
 # Existing optional authorization/MCP extras stay in the explicitly selected toolkit.
 USER root
-RUN python -m pip install --no-cache-dir '/opt/runner[authorization,mcp]'
+COPY container/requirements-toolkit.txt /tmp/runner-locks/
+RUN python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/runner-locks/requirements-toolkit.txt \
+    && python -m pip check \
+    && rm -rf /tmp/runner-locks
 # Nmap is deliberately not installed: its license terms are unresolved for distribution. libpcap is for naabu.
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends libpcap0.8 ca-certificates nftables iproute2 \

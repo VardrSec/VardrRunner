@@ -7,6 +7,9 @@
 !vardrrunner/**
 !container/
 !container/go_tool_install.py
+!container/requirements-build.txt
+!container/requirements-core.txt
+!container/requirements-toolkit.txt
 !container/libpcap-source.txt
 !container/acl/
 !container/acl/README.md
