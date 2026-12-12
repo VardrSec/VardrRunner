@@ -223,7 +223,7 @@ def test_resolve_wordlist_never_leaves_its_directory(wordlists, tmp_path):
 def _capture(monkeypatch):
     seen = SimpleNamespace(cmd=None, tool=None, timeout=None)
 
-    def fake_run(cmd, temp, tool, timeout):
+    def fake_run(cmd, temp, tool, timeout, *, headers=()):
         seen.cmd, seen.tool, seen.timeout = cmd, tool, timeout
 
     monkeypatch.setattr(runner, "program", lambda name: f"/managed/{name}")
