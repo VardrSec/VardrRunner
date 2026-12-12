@@ -99,7 +99,9 @@ def test_tool_commands_execute_the_managed_binary(monkeypatch, tmp_path):
     """Every run_* builds its argv from program(), so a managed install is what runs."""
     monkeypatch.setattr(toolchain, "resolve", lambda name, binary: f"/managed/{binary}")
     seen = []
-    monkeypatch.setattr(runner, "_run_tool", lambda cmd, temp, tool, timeout: seen.append(cmd[0]))
+    monkeypatch.setattr(
+        runner, "_run_tool", lambda cmd, temp, tool, timeout, *, headers=(): seen.append(cmd[0])
+    )
     runner.run_httpx(["a.test"], tmp_path / "o.jsonl")
     runner.run_subfinder(["a.test"], tmp_path / "o.jsonl")
     assert seen == ["/managed/httpx", "/managed/subfinder"]

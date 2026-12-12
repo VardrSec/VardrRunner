@@ -38,14 +38,19 @@ def test_container_builders_match_provenance_compiler():
     root = Path(__file__).parents[1]
     digest = "08bcb99a38f85a265f9a93d1d3323e2440eec333380f3ea26ee0dec9264bb41c"
     expected = f"golang:{helper['COMPILER'].removeprefix('go')}@sha256:{digest}"
+    gate_compiler = (
+        "golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4"
+    )
     for filename in ("Dockerfile", "Dockerfile.worker", "Dockerfile.worker.persistent"):
-        builders = [
-            line.split()[1]
+        builders = {
+            line.split()[3]: line.split()[1]
             for line in (root / filename).read_text().splitlines()
             if line.startswith("FROM golang:")
-        ]
+        }
         assert builders, filename
-        assert all(builder == expected for builder in builders), filename
+        if filename == "Dockerfile":
+            assert builders.pop("gate-build", None) == gate_compiler
+        assert all(builder == expected for builder in builders.values()), filename
 
 
 def _source_build(tmp_path, monkeypatch, name):

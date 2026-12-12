@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Keep custom request header values out of tool command lines by using private
+  input files. Build container Python environments from hash-locked dependencies.
+- Verify protected release tags point to commits on main before publishing.
+
 - Open a selected Full Jobs request at the local Runner confirmation before creating a run.
 
 - Retain verified Ordinary queue termination with the original run and require

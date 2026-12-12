@@ -83,7 +83,7 @@ def test_concurrency_bounds_cannot_be_opened_up():
 def _capture(monkeypatch, exit_code=0):
     seen = SimpleNamespace(cmd=None, temp=None, target_text=None, timeout=None, ok_codes=None)
 
-    def fake_run(cmd, temp, tool, timeout, ok_codes=(0,)):
+    def fake_run(cmd, temp, tool, timeout, ok_codes=(0,), *, headers=()):
         seen.cmd, seen.temp, seen.timeout, seen.ok_codes = cmd, temp, timeout, ok_codes
         if temp:
             seen.target_text = Path(temp).read_text()
