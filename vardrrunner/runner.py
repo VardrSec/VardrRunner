@@ -79,6 +79,7 @@ def require_enabled(name: str) -> None:
 # run forever — the run is killed and the job marked failed. Override per run
 # (job config `timeout`) or globally via the VARDRRUNNER_TOOL_TIMEOUT env var.
 DEFAULT_TOOL_TIMEOUT = 1800  # 30 minutes
+MAX_TOOL_TIMEOUT = 86_400  # Match the platform's maximum job duration.
 
 # dalfox's `--workers` is per target and it scans several targets at once, so the
 # two multiply. Left at its defaults (50 and 50) a job could put 2,500 requests
@@ -152,22 +153,21 @@ def observe_process(callback: Callable[[int], None]) -> Iterator[None]:
 
 
 def _resolve_timeout(override: int | None) -> int:
-    """Pick the effective timeout: explicit override > env var > default."""
-    if override and override > 0:
-        return override
+    """Apply the local ceiling to an optional shorter tool timeout."""
+    ceiling = DEFAULT_TOOL_TIMEOUT
     raw = os.environ.get("VARDRRUNNER_TOOL_TIMEOUT")
     if raw:
         try:
             value = int(raw)
             if value > 0:
-                return value
+                ceiling = min(value, MAX_TOOL_TIMEOUT)
         except ValueError:
             logging.warning(
                 "VARDRRUNNER_TOOL_TIMEOUT=%r is not a valid integer — using default %ds",
                 raw,
                 DEFAULT_TOOL_TIMEOUT,
             )
-    return DEFAULT_TOOL_TIMEOUT
+    return min(override, ceiling) if override and override > 0 else ceiling
 
 
 def _terminate_process_tree(process: subprocess.Popen) -> None:
@@ -396,13 +396,14 @@ def _run_tool(
     timeout: int | None,
     *,
     headers: tuple[str, ...] = (),
+    artifact: Path | None = None,
 ) -> None:
     """Run an allowlisted command with a timeout, always cleaning up the temp file.
 
     Raises ToolTimeout (after killing the process) if the run exceeds the limit.
     Raises ToolError on any non-zero exit code — callers must not treat failure as success.
     """
-    _run_tool_status(cmd, temp_file, tool, timeout, headers=headers)
+    _run_tool_status(cmd, temp_file, tool, timeout, headers=headers, artifact=artifact)
 
 
 def _run_tool_status(
@@ -413,6 +414,7 @@ def _run_tool_status(
     ok_codes: tuple[int, ...] = (0,),
     *,
     headers: tuple[str, ...] = (),
+    artifact: Path | None = None,
 ) -> int:
     """Run an allowlisted command and return its exit code, which must be in ``ok_codes``.
 
@@ -432,8 +434,12 @@ def _run_tool_status(
             flag, header_path, header_dir = _write_header_input(tool, headers)
             cmd = [*cmd, flag, str(header_path)]
         control = execution_control.current()
+        artifact_guard = None if artifact is None else _artifact_guard(artifact)
         if control is not None:
-            returncode = execution_control.run(cmd, seconds, observer, control)
+            with execution_control.tool_stop(artifact_guard):
+                returncode = execution_control.run(cmd, seconds, observer, control)
+            if artifact_guard is not None and (reason := artifact_guard()):
+                raise resources.ResourceLimitError(reason)
             if returncode not in ok_codes:
                 raise ToolError(f"{tool} exited with code {returncode}")
             return returncode
@@ -448,8 +454,11 @@ def _run_tool_status(
             remaining = launch_guard.timeout(seconds)
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(cmd, remaining)
-            returncode = process.wait(timeout=remaining)
-        except subprocess.TimeoutExpired:
+            if artifact_guard is None:
+                returncode = process.wait(timeout=remaining)
+            else:
+                returncode = _wait_for_artifact(process, cmd, remaining, artifact_guard)
+        except (subprocess.TimeoutExpired, resources.ResourceLimitError):
             _terminate_process_tree(process)
             raise
     except launch_guard.DeadlineExpired as e:
@@ -469,6 +478,38 @@ def _run_tool_status(
     if returncode not in ok_codes:
         raise ToolError(f"{tool} exited with code {returncode}")
     return returncode
+
+
+def _artifact_guard(path: Path) -> Callable[[], str]:
+    maximum = resources.report_byte_limit()
+
+    def check() -> str:
+        try:
+            size = path.stat().st_size
+        except FileNotFoundError:
+            return ""
+        except OSError:
+            return "artifact_status_unavailable"
+        return "artifact_byte_limit_exceeded" if size > maximum else ""
+
+    return check
+
+
+def _wait_for_artifact(process, cmd, remaining: float, check: Callable[[], str]) -> int:
+    deadline = time.monotonic() + remaining
+    while True:
+        if reason := check():
+            raise resources.ResourceLimitError(reason)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(cmd, remaining)
+        try:
+            code = process.wait(timeout=min(left, 0.05))
+        except subprocess.TimeoutExpired:
+            continue
+        if reason := check():
+            raise resources.ResourceLimitError(reason)
+        return code
 
 
 def _executable(name: str) -> str | None:
@@ -991,7 +1032,7 @@ def run_katana(
         cmd += ["-rate-limit", str(rate)]
     if js_crawl:
         cmd.append("-js-crawl")
-    return _run_tool(cmd, targets_file, "katana", timeout, headers=headers)
+    return _run_tool(cmd, targets_file, "katana", timeout, headers=headers, artifact=output_path)
 
 
 def run_gau(

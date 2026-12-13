@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Check Map resource identifiers before MCP requests, cap tool timeouts at one day,
+  and isolate malformed queue entries from later jobs.
+
 - Keep custom request header values out of tool command lines by using private
   input files. Build container Python environments from hash-locked dependencies.
 - Verify protected release tags point to commits on main before publishing.

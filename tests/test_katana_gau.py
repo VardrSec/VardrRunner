@@ -83,7 +83,7 @@ def test_gau_config_rejects(bad):
 def _capture(monkeypatch):
     seen = SimpleNamespace(cmd=None, temp=None, target_text=None)
 
-    def fake_run(cmd, temp, tool, timeout, *, headers=()):
+    def fake_run(cmd, temp, tool, timeout, *, headers=(), artifact=None):
         seen.cmd, seen.temp = cmd, temp
         if temp:
             seen.target_text = Path(temp).read_text()
