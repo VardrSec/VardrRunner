@@ -81,12 +81,15 @@ class JobEnvelope:
                 f"unsupported job schema_version {schema_version!r}; "
                 f"supported: {sorted(SUPPORTED_JOB_SCHEMA_VERSIONS)}"
             )
+        config = job.get("config")
+        if config is not None and not isinstance(config, dict):
+            raise ConfigError("job config must be an object")
         return cls(
             id=str(job["id"]),
             tool_type=str(job["tool_type"]),
             target_source=str(job["target_source"]),
             engagement_id=str(job["engagement_id"]),
-            config=job.get("config") or {},
+            config=config or {},
             schema_version=schema_version,
         )
 
@@ -98,8 +101,8 @@ def _opt_int(cfg: dict, key: str, *, minimum: int | None = None, maximum: int | 
         return None
     try:
         value = int(raw)
-    except (TypeError, ValueError):
-        raise ConfigError(f"{key!r} must be an integer, got {raw!r}") from None
+    except (TypeError, ValueError, OverflowError):
+        raise ConfigError(f"{key!r} must be an integer") from None
     if minimum is not None and value < minimum:
         raise ConfigError(f"{key!r} must be >= {minimum}, got {value}")
     if maximum is not None and value > maximum:
@@ -226,7 +229,7 @@ class HttpxConfig:
         return cls(
             limit=_req_int(cfg, "limit", 100, minimum=1),
             status_code=_opt_int(cfg, "status_code"),
-            timeout=_opt_int(cfg, "timeout", minimum=1),
+            timeout=_opt_int(cfg, "timeout", minimum=1, maximum=86_400),
             rate=_opt_int(cfg, "rate", minimum=RATE_MIN, maximum=RATE_MAX),
             headers=_parse_headers(cfg.get("headers")),
         )
@@ -249,7 +252,7 @@ class NucleiConfig:
             status_code=_opt_int(cfg, "status_code"),
             severity=_parse_severity(cfg.get("severity")),
             templates=_parse_templates(cfg.get("templates")),
-            timeout=_opt_int(cfg, "timeout", minimum=1),
+            timeout=_opt_int(cfg, "timeout", minimum=1, maximum=86_400),
             rate=_opt_int(cfg, "rate", minimum=RATE_MIN, maximum=RATE_MAX),
             headers=_parse_headers(cfg.get("headers")),
         )
@@ -268,7 +271,7 @@ class NmapConfig:
             top_ports=_req_int(cfg, "top_ports", 100, minimum=1, maximum=65535),
             timing=_req_int(cfg, "timing", 3, minimum=0, maximum=4),
             limit=_req_int(cfg, "limit", 500, minimum=1),
-            timeout=_opt_int(cfg, "timeout", minimum=1),
+            timeout=_opt_int(cfg, "timeout", minimum=1, maximum=86_400),
         )
 
 
@@ -278,7 +281,7 @@ class SubfinderConfig:
 
     @classmethod
     def from_dict(cls, cfg: dict) -> "SubfinderConfig":
-        return cls(timeout=_opt_int(cfg, "timeout", minimum=1))
+        return cls(timeout=_opt_int(cfg, "timeout", minimum=1, maximum=86_400))
 
 
 @dataclass(frozen=True)
@@ -290,7 +293,7 @@ class DnsxConfig:
     def from_dict(cls, cfg: dict) -> "DnsxConfig":
         return cls(
             limit=_req_int(cfg, "limit", 500, minimum=1),
-            timeout=_opt_int(cfg, "timeout", minimum=1),
+            timeout=_opt_int(cfg, "timeout", minimum=1, maximum=86_400),
         )
 
 
@@ -305,7 +308,7 @@ class NaabuConfig:
         return cls(
             top_ports=_req_int(cfg, "top_ports", 100, minimum=1, maximum=65535),
             limit=_req_int(cfg, "limit", 500, minimum=1),
-            timeout=_opt_int(cfg, "timeout", minimum=1),
+            timeout=_opt_int(cfg, "timeout", minimum=1, maximum=86_400),
         )
 
 
@@ -326,7 +329,7 @@ class KatanaConfig:
             status_code=_opt_int(cfg, "status_code"),
             depth=_req_int(cfg, "depth", 3, minimum=1, maximum=10),
             js_crawl=_opt_bool(cfg, "js_crawl", False),
-            timeout=_opt_int(cfg, "timeout", minimum=1),
+            timeout=_opt_int(cfg, "timeout", minimum=1, maximum=86_400),
             rate=_opt_int(cfg, "rate", minimum=RATE_MIN, maximum=RATE_MAX),
             headers=_parse_headers(cfg.get("headers")),
         )
@@ -345,7 +348,7 @@ class GauConfig:
         return cls(
             subs=_opt_bool(cfg, "subs", True),
             providers=_parse_choices(cfg.get("providers"), "providers", GAU_PROVIDERS),
-            timeout=_opt_int(cfg, "timeout", minimum=1),
+            timeout=_opt_int(cfg, "timeout", minimum=1, maximum=86_400),
         )
 
 
@@ -448,7 +451,7 @@ class FfufConfig:
             match_codes=_parse_match_codes(cfg.get("match_codes")),
             rate=_req_int(cfg, "rate", FFUF_DEFAULT_RATE, minimum=1, maximum=FFUF_MAX_RATE),
             limit=_req_int(cfg, "limit", 100, minimum=1),
-            timeout=_opt_int(cfg, "timeout", minimum=1),
+            timeout=_opt_int(cfg, "timeout", minimum=1, maximum=86_400),
             headers=_parse_headers(cfg.get("headers")),
         )
 
@@ -478,7 +481,7 @@ class DalfoxConfig:
             worker=_req_int(cfg, "worker", 10, minimum=1, maximum=100),
             delay=_req_int(cfg, "delay", 0, minimum=0, maximum=10_000),
             mining=_opt_bool(cfg, "mining", True),
-            timeout=_opt_int(cfg, "timeout", minimum=1),
+            timeout=_opt_int(cfg, "timeout", minimum=1, maximum=86_400),
             headers=_parse_headers(cfg.get("headers")),
         )
 

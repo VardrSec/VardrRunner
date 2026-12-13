@@ -431,7 +431,7 @@ class VardrMapClient:
             if not job.get("engagement_id") and job.get("program_id")
             else dict(job)
             for job in jobs
-            if job_id is None or (isinstance(job, dict) and job.get("id") == job_id)
+            if isinstance(job, dict) and (job_id is None or job.get("id") == job_id)
         ]
 
     def _classified(self, response: requests.Response) -> dict:

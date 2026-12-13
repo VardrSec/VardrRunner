@@ -231,6 +231,14 @@ def test_get_engagement_includes_scope_and_tolerates_missing_stats():
     assert out["max_request_rate"] is None  # absent on the engagement → null
 
 
+@pytest.mark.parametrize("resource_id", ["", "nested/value", "value with space"])
+def test_invalid_resource_identifier_is_refused_before_request(resource_id):
+    fake = MagicMock()
+    with pytest.raises(ToolError, match="Invalid VardrMap resource identifier"):
+        _call(_server(fake), "list_assets", engagement_id=resource_id)
+    fake.get.assert_not_called()
+
+
 def test_get_engagement_surfaces_the_rate_ceiling():
     fake = MagicMock()
     fake.engagement.return_value = {

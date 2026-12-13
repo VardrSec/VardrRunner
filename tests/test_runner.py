@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from vardrrunner import config, runner
+from vardrrunner import config, resources, runner
 from vardrrunner.commands.run import _is_wildcard, _resolve_targets
 
 
@@ -383,6 +383,31 @@ def test_jsonl_import_reader_remains_tolerant(tmp_path):
 def test_resolve_timeout_override_wins(monkeypatch):
     monkeypatch.setenv("VARDRRUNNER_TOOL_TIMEOUT", "100")
     assert runner._resolve_timeout(42) == 42
+
+
+def test_resolve_timeout_cannot_override_local_ceiling(monkeypatch):
+    monkeypatch.setenv("VARDRRUNNER_TOOL_TIMEOUT", "100")
+    assert runner._resolve_timeout(86400) == 100
+
+
+def test_katana_stops_when_output_exceeds_limit_while_running(tmp_path):
+    output = tmp_path / "katana.jsonl"
+    process = _mock_tool_process()
+
+    def grow(**kwargs):
+        output.write_bytes(b"abcde")
+        raise subprocess.TimeoutExpired(["katana"], kwargs["timeout"])
+
+    process.wait.side_effect = grow
+    with (
+        resources.report_limit(4),
+        patch.object(runner, "program", return_value="katana"),
+        patch.object(runner, "_spawn_tool", return_value=process),
+        patch.object(runner, "_terminate_process_tree") as terminate,
+        pytest.raises(resources.ResourceLimitError, match="artifact_byte_limit_exceeded"),
+    ):
+        runner.run_katana(["https://fixture.example"], output)
+    terminate.assert_called_once_with(process)
 
 
 def test_resolve_timeout_uses_env_when_no_override(monkeypatch):

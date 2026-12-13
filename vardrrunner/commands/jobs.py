@@ -985,6 +985,9 @@ def execute_pending_jobs(
 
     groups: dict[str, list[dict]] = {}
     for index, job in enumerate(jobs_list):
+        if not isinstance(job, dict):
+            con.print("[red]Skipping malformed job:[/red] expected a job object.")
+            continue
         engagement = str(job.get("engagement_id") or "")
         key = engagement or f"__unscoped_{index}"
         groups.setdefault(key, []).append(job)

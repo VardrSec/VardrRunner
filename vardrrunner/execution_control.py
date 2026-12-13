@@ -26,6 +26,18 @@ class ExecutionStopped(Exception):
         self.tree_drained = confirmed and tree_drained
 
 
+_TOOL_STOP: ContextVar[Callable[[], str] | None] = ContextVar("tool_stop", default=None)
+
+
+@contextmanager
+def tool_stop(check: Callable[[], str] | None) -> Iterator[None]:
+    token = _TOOL_STOP.set(check)
+    try:
+        yield
+    finally:
+        _TOOL_STOP.reset(token)
+
+
 class Control:
     """Monotonic fail-closed permission with an independent refresh thread.
 
@@ -68,6 +80,9 @@ class Control:
                 self.reason = "control_lease_expired"
             if not self.reason and self.local_stop():
                 self.reason = "local_emergency_stop"
+            check = _TOOL_STOP.get()
+            if not self.reason and check is not None:
+                self.reason = check()
             return self.reason
 
     def _capped(self, deadline: float) -> float:
