@@ -506,9 +506,8 @@ Each item carries `method`, which says **how it is tested, not whether it has be
   hand-tested authentication issue with a finding and an activity entry is evidenced. Such an
   item may still name a job type worth a look.
 
-The two are independent, and the field was briefly named `evidence`, which invited reading
-"tested by hand" as "unevidenced". The old name is now refused at load so the conflation
-cannot creep back.
+The method and recorded evidence are independent. Use the `method` field for the
+testing approach; `evidence` is not an accepted field name.
 
 The `methodology` prompt sorts on the **record**, not the method: evidenced (citing job or
 finding ids), not evidenced where a job would help, and not evidenced where hands-on work is
@@ -518,9 +517,9 @@ plan as a certification.
 **Scope.** The WSTG entry is a category-level planning guide covering the guide's twelve
 top-level categories by section number. OWASP identifies each individual test scenario
 separately, in the form `WSTG-<version>-<category>-<number>` (for example
-`WSTG-v42-INFO-02`); scenario-level mapping is deliberately deferred, and each methodology
-carries a `scope` field saying so, so a category is never mistaken for coverage of a specific
-scenario id.
+`WSTG-v42-INFO-02`). Each methodology's `scope` field identifies it as a
+category-level planning guide; it neither maps individual test scenarios nor
+establishes their coverage.
 
 Only identifiers, official titles and source URLs are referenced from OWASP, whose guides are
 published under CC BY-SA 4.0 and credited per methodology in an `attribution` field. The
@@ -547,8 +546,9 @@ instruction. Read tools return one page at a time with the true `count`, an `off
 VardrMap **before** paging, so they cover the whole inventory rather than one page. This needs
 VardrMap v0.39.0 or newer; against an older backend the reads fail with a clear message instead of
 reporting a first-page sample as the total. Large recon or
-asset tables never flood the agent. A queued job that falls outside scope still returns
-warnings in the legacy manual workflow; those warnings do not enforce scope.
+asset tables never flood the agent. The matching Map backend rejects queueing and
+claim when resolved targets violate configured scope rules. Legacy engagement or
+authorization status can still produce advisory warnings on an otherwise permitted claim.
 Controlled and managed execution additionally require their signed target and
 execution restrictions. A pending AI queue proposal is not approval to execute.
 
@@ -813,7 +813,6 @@ The CLI converts output to a Python `Path` and resolves it for export. Dot and
 repeated-separator spellings can normalize before adapter validation; this is
 accepted normalization, not rejection of every raw argument alias. Security
 checks apply to the resulting absolute path and actual no-redirect handle opens.
-Direct adapter raw-string rejection tests do not prove CLI-token rejection.
 
 The copied JSON formats are readable elsewhere, but no import, authority
 restoration, archive encryption or independent provenance attestation is provided.
@@ -846,10 +845,12 @@ and its SHA-256. `install` downloads the archive over HTTPS, refuses it unless t
 matches the pin, extracts only the expected binary, requires it to report the pinned
 version, and moves it into place in one step. Anything that fails installs nothing.
 
-The development toolkit image supplies Katana, DNSx, Naabu, httpx, Subfinder, FFUF, Nuclei and Gau from their pinned upstream versions with
-patched dependencies, recorded as `verified source build` in tool details. It uses
-the same managed binary hash checks. Native `tools install` still uses the pinned
-upstream archive. See [container build provenance](container.md).
+The source-built toolkit image supplies Katana, DNSx, Naabu, httpx, Subfinder, FFUF
+and Gau from pinned upstream sources with patched dependencies, recorded as
+`verified source build` in tool details. Dalfox uses a checksum-verified archive.
+Nuclei is optional and is not bundled in the toolkit. The image uses the same
+managed binary hash checks. Native `tools install` still uses the pinned upstream
+archive. See [container build provenance](container.md).
 
 Container Gau also records four reviewed source substitutions for TLS, provider errors and extensionless JSON output.
 Its detail adds `reviewed source patches`. An untrusted or
@@ -1034,8 +1035,7 @@ failed TLS *handshake* count as unreachable. **An untrusted certificate does not
 and a hostname-mismatched certificate (it scanned all three), so the probe doesn't verify either
 and a self-signed staging host is probed and scanned like any other. The probe sends one GET with
 a fixed User-Agent and no credentials, cookies or body, which is what makes skipping verification
-acceptable. (An earlier revision verified TLS on an untested assumption and would have failed
-jobs on exactly those hosts.) A server too old or exotic for Python's TLS stack could still be
+acceptable. A server too old or exotic for Python's TLS stack could still be
 probed as unreachable while ffuf's Go stack would reach it; none has been observed.
 
 The cost is one extra request per target, identified by `User-Agent: VardrRunner-reachability-probe`.
@@ -1056,9 +1056,7 @@ something to ship to the backend as a side effect of a scan.
 as a failure.** dalfox exits `0` when the scan completed and found nothing, `1` when it
 completed and reported findings, and `2` on an input, configuration or runtime error. `0` and
 `1` are both a completed scan; anything else fails the job. Every other tool keeps the stricter
-rule (only `0` succeeds). Treating `1` as an error, as this runner first did, failed the job
-at exactly the moment dalfox succeeded in finding something, and the findings were never
-uploaded. The exit codes were confirmed against dalfox 3.2.4, not only the documentation.
+rule (only `0` succeeds). The exit codes were checked against dalfox 3.2.4.
 
 The outcome is decided from the exit code **and** the report together, and a report file
 existing proves nothing:
@@ -1139,9 +1137,6 @@ tool. `-f` is shorthand for `--file`. Supported tools: `httpx`, `nuclei` — the
 formats the backend's file-import endpoint accepts. `subfinder`/`dnsx` are excluded
 because they convert to httpx-format JSONL before uploading; `nmap`/`naabu` upload via
 the services API rather than file import.
-
-`import ffuf` was removed in v0.28.0; it had lingered in `--help` since v0.21.1 despite
-always failing.
 
 ---
 
@@ -1398,8 +1393,8 @@ it grants no retry and never fabricates a contract or consumption acknowledgemen
 Old unlinked intents and missing original credentials remain held.
 
 The managed worker is a separately enabled distribution capability; ordinary
-Runner startup, `jobs run` and direct/Mapless commands do not start it. Initial
-worker/profile limitations and platform proof are in [lifecycle](worker-lifecycle.md).
+Runner startup, `jobs run` and direct/Mapless commands do not start it. Worker
+requirements and operating limits are in [lifecycle](worker-lifecycle.md).
 
 For finite cumulative permission allocations, invoke
 `jobs run --controlled --duration-budget 30`. Requires Map `0035durationbudget`
@@ -1576,9 +1571,10 @@ rechecked before POST and the parent transaction; any drift is held. Global hold
 must be0 before parent retirement and in the final fresh audit. Unknown, mixed or
 malformed state cannot enter this branch. Existing selected/head recovery retains
 its original behavior. Missing original auth/receipt stays held without fallback.
-This new command is a separate immutable-image capability;090/e8 images do not
-provide it. Missing support must be held. Stop/re-enable and Linux/Desktop lifecycle
-acceptance remain separate, unclosed gates; nothing is enabled automatically.
+The installed Runner image must provide this reconciliation command. Missing
+support leaves the original state held. Reconciliation does not stop or enable a
+worker; use the distribution's lifecycle controls and verify the selected
+container's stopped state before restarting.
 
 ### One-shot local worker packaging
 

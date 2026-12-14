@@ -171,8 +171,8 @@ with the shared strict JSON decoder, and preserves those original bytes. A new
 exclusive private copy adds the already approved unresolved case hash. Publication
 never overwrites an existing destination: Windows uses no-replace rename; POSIX
 uses an atomic hard link from the completed temporary file. Unsupported publication
-or missing/malformed output retains the ordinary stop/held path. This adds no
-filesystem or ancestor-replacement acceptance claim.
+or missing/malformed output retains the ordinary stop/held path. This publication
+does not guarantee protection against concurrent replacement of ancestor paths.
 
 Only this confirmed-stop lane may publish the retained copy as an existing
 **failed** result/completion. The native stop cause remains in the local journal;
@@ -212,8 +212,8 @@ also retire local metadata with `observed_failed_completion`. The original
 intended outcome, finish-send and consumption flags, artifact and receipt hashes
 stay unchanged. This records the server's failed terminal state; it creates no
 native termination proof or successful completion. An absent, conflicting or
-different-artifact receipt remains held. Protocol tests do not establish coupled
-Docker Desktop or native Linux physical acceptance.
+different-artifact receipt remains held. The distribution must separately verify
+that the selected container stopped.
 
 Before claim HTTP, the worker links its runtime ID/hash, enrollment, original
 Runner/job/origin and fingerprints in the same SQLite transaction as the claim-send
