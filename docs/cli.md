@@ -1,18 +1,19 @@
 # VardrRunner — CLI Reference
 
-Standalone workspaces support explicitly approved native execution.
+Standalone workspaces support explicitly approved execution through the native
+Windows path or the distribution's guarded Linux container launcher.
 [Finite Recon](finite-recon.md) is selected with
 `workspace authorize --profile recon`; Gate remains the default.
 The original Recon /1 projection does not support execution. Support for
 source capabilities depends on the installed component revisions and platform.
-Windows database/ancestor replacement protection and canonical WAL reads are implemented;
-POSIX pathname replacement and SQLite snapshot non-mutation are not qualified.
-Read-only SQLite access is not a strict filesystem non-mutation guarantee.
+Windows database/ancestor replacement protection and canonical WAL reads are implemented.
+On POSIX, the observed-file precheck does not prevent concurrent pathname replacement.
+Read-only SQLite access can maintain sidecars and is not an unchanged filesystem snapshot.
 Use the distribution's [Full installation](https://github.com/VardrSec/VardrSec/blob/main/docs/installation.md)
 or [Mapless walkthrough](https://github.com/VardrSec/VardrSec/blob/main/docs/mapless.md)
-for the supported pinned Compose paths. Their installed qualification and remaining
-limits are separate from these native command boundaries; earlier test evidence
-applies only to its recorded source revision.
+for the supported pinned Compose paths. The distribution's
+[platform guide](https://github.com/VardrSec/VardrSec/blob/main/docs/platforms.md)
+describes tested container hosts separately from the native command requirements below.
 
 The separately prepared persistent-v3 worker is inactive by default and requires
 explicit distribution enrollment and enablement. Its original-key
@@ -34,16 +35,16 @@ Python's idle discovery window cannot establish a clean shutdown: after it
 closes, Runner rechecks native readiness and full holds without sending another
 request. Explicit count completion retains its existing clean return.
 
-DNSx invocations suppress automatic version checks. Existing connected commands
-retain their meaning; this correction does not enable standalone recon or grant
-authority for DNS/HTTP targets or auxiliary services.
+DNSx invocations suppress automatic version checks. Standalone finite Recon still
+requires its separate authorization for DNS/HTTP targets and auxiliary services.
+Existing connected commands retain their meaning.
 
 Journal reads, workspace inventory and credential-grant transactions resolve ordinary
 symlinks to the canonical database/WAL path. Windows retains non-reparse database and
 ancestor handles without delete sharing through each SQLite connection; hardlinked
 databases refuse to avoid separate WAL names. Legitimate SQLite writers remain allowed.
-POSIX retains its observed-file guard. This does not make inspection filesystem
-non-mutating or close the POSIX/sidecar replacement gates.
+POSIX retains its observed-file precheck rather than a race-resistant open.
+Inspection can still create or change SQLite sidecars.
 
 The Full launcher's `jobs run --controlled [--yes]` option requires
 matching Map execution-control endpoints. Use `vardrrunner jobs stop RUN_ID` to
@@ -758,7 +759,9 @@ credential state or a complete workspace backup, and grants no execution authori
 Completed runs write the same evidence to `manifest.json` beside the artifact. The SQLite
 journal remains the recovery source of truth; manifests are portable run evidence.
 
-### `audit export-run` — redacted evidence copy (partial portability candidate)
+<a id="audit-export-run--redacted-evidence-copy-partial-portability-candidate"></a>
+
+### `audit export-run` — redacted evidence copy
 
 ```bash
 vardrrunner audit export-run <run-id> --output NEW_EXPORT_DIRECTORY
@@ -797,13 +800,14 @@ never replace files, and reserve the unchanged free-disk floor plus actual outpu
 bytes. Failure retains partial files; do not infer a successful export from a
 partial directory or a recorded source status alone.
 
-**Windows 11 24H2+ candidate:** local fixed NTFS only, with the documented
-CreateDirectory2W/CreateFile3 APIs. Every ancestor must have an exact trusted owner
+**Native Windows export:** requires Windows 11 24H2+ and local fixed NTFS, using
+the CreateDirectory2W/CreateFile3 APIs. Every ancestor must have an exact trusted owner
 (current user, SYSTEM or Administrators). Reparse paths, unsupported namespaces,
 sharing conflicts and unsupported owners refuse without fallback. New output ACLs
 are protected and verified, and handles remain pinned through manifest publication.
-Native export retains the platform and filesystem limits documented above.
-Existing Windows execution and metadata commands retain their behavior.
+These native requirements are separate from the distribution's redacted run-evidence
+exports, which run inside Linux containers even on a Windows host. Existing Windows
+execution and metadata commands retain their behavior.
 
 The CLI converts output to a Python `Path` and resolves it for export. Dot and
 repeated-separator spellings can normalize before adapter validation; this is
@@ -1247,7 +1251,7 @@ sequential and each worker uses an isolated API client.
 
 | Outcome | Behaviour |
 |---|---|
-| **Stop-work** (`403`) | Prints `STOP-WORK — not running this job.`, emits a `blocked` event, runs nothing. The engagement's remaining jobs are skipped for the rest of the run; the next `jobs run` asks again. |
+| **Policy refusal** (`403`) | Includes stop-work, testing-window and configured-scope refusals. Runner prints `STOP-WORK — not running this job.` with the backend reason, emits a `blocked` event and runs nothing. The engagement's remaining jobs are skipped for the rest of the run; the next `jobs run` asks again. |
 | **Claim race** (`409`) | Another runner won. Skipped quietly, **not** marked failed — the job is theirs to finish. |
 | **Auth** (`401`) | Reported as `auth`. Run `vardrrunner login` with a valid key. |
 | **Rate limited** (`429`) | Reported as `rate_limited`; retry with a later explicit invocation. |
@@ -1256,18 +1260,23 @@ sequential and each worker uses an isolated API client.
 
 ### Advisory policy warnings
 
-The backend evaluates authorization, testing window and scope on claim. Findings come back
-as warnings and are printed **before any tool runs**, so you see them while you can still
-intervene:
+The matching Map backend refuses queueing and claim when stop-work is active,
+the recorded testing window is closed, or a resolved target violates configured
+scope rules. Scope checks apply when rules exist. A refused claim starts no tool.
+
+Legacy engagement/authorization status can still produce advisory warnings on a
+successful claim. Runner prints them **before any tool runs**:
 
 ```
-⚠ Target is not in the recorded scope: a.com not in scope
-⚠ Outside the agreed testing window
+⚠ Engagement is not active
+⚠ No authorization record
 ```
 
-They do **not** block execution — that is deliberate, and staying in scope remains your
-responsibility. They are also emitted as a `policy_warning` job event so the backend
-Terminal records them. Stop-work is the only policy condition that halts.
+These status warnings do not block an otherwise permitted claim. They are also
+emitted as a `policy_warning` job event for the backend Terminal. Direct commands
+outside Map do not use its queue checks, and later policy changes do not
+automatically terminate an already running legacy process. Controlled execution
+has its separate permission-refresh and cancellation rules.
 
 Recognized job types are the recon tools (`httpx`, `subfinder`, `nuclei`,
 `dnsx`, `naabu`, `katana`, `gau`, `ffuf`, `dalfox`; `nmap` only when opted in) plus `vardrgate_api_test`, which runs a VardrGate API authorization
@@ -1346,10 +1355,10 @@ titles. Historical/manual provenance may be unknown. Lifecycle done is separate
 from assessment.status; a conclusive assessment can contain violation candidates
 and establishes neither independent verification nor full coverage.
 
-The worker refuses a case changed at claim: review it and queue a new job. New
-Gate artifacts include case_hash for Map's binding. Deploy the matching Map
-backend before publishing this Runner release; old artifacts upload with
-inconclusive assessments. Local private-target opt-in remains required.
+The worker refuses a case changed at claim: review it and queue a new job. Gate
+artifacts include case_hash for Map's binding. Use a matching Map backend with
+case-bound assessment support; old artifacts upload with inconclusive assessments.
+Local private-target opt-in remains required.
 
 ## Authorization file interface
 
@@ -1363,7 +1372,7 @@ See the [contract specification](contracts/README.md) before using these utiliti
 The native Windows `workspace gate` consumer above calls the shared guarded
 runtime. The file interface itself never executes a tool; other guarded library
 adapters are not general CLI execution paths. Guarded execution requires the
-companion unreleased Gate request-guard capability; older Gate
+companion Gate request-guard capability from the compatible distribution pins; older Gate
 binaries fail on the required flag before contacting a target.
 The internal guarded adapter also refuses an expired launch after local preparation
 and caps the process timeout by the signed execution contract's own expiry. No
@@ -1413,12 +1422,14 @@ no duration budget, worker or global RPS promise. Flags can combine with separat
 configured concurrency and expiring-grant controls. See [support limits](limitations.md).
 
 For separately configured Map engagement capacity, explicitly invoke
-`jobs run --controlled --concurrency-budget`. Requires matching unreleased Map
+`jobs run --controlled --concurrency-budget`. Requires matching Map
 `0033concurrencybudget` and owner/full-scope policy configuration while idle.
 No fallback occurs without a reservation receipt. Slots count owned attempts
 through finalization, not manual/direct work, requests, targets or duration.
-Uncertain attempts retain slots. This enables no worker; Linux/Docker and ffuf
-controlled execution remain unsupported. See [support limits](limitations.md) for limits.
+Uncertain attempts retain slots. This enables no worker. Linux container execution
+requires the distribution's guarded queue or lifecycle owner; bare native Linux
+invocation cannot supply that context. Controlled ffuf jobs remain unsupported.
+See [support limits](limitations.md) for limits.
 
 ## Expiring Gate reference grants
 
@@ -1442,8 +1453,9 @@ every resource/setup/preflight/verification/reset origin. Literal credentials ar
 refused. `--yes` does not approve references or bypass expiry/revocation. Signed
 human execution approval remains separate; reference grants do not approve work.
 
-Combine with `--controlled` on supported native Windows only. Linux/Docker and
-ffuf controlled execution remain unsupported. Commands without the grant flag
+Combine with `--controlled` only where process-tree ownership is available: the
+native Windows boundary or the distribution's guarded Linux queue/lifecycle owner.
+Controlled ffuf jobs remain unsupported. Commands without the grant flag
 and issuer options use the legacy namespace unchanged. No silent migration or
 protected-mode fallback is provided.
 
@@ -1488,17 +1500,16 @@ prove server sequence N+1 while the local cursor stays N, including zero.
 The audit preserves validated released history and no-send tombstones; it creates
 no acknowledgement, attempt or history entry.
 
-The command has a cooperative30-second inspection budget, SQL progress checks and
-the existing5-second SQLite busy wait. It imposes no healthy-history/job ceiling
+The command has a cooperative 30-second inspection budget, SQL progress checks and
+the existing 5-second SQLite busy wait. It imposes no healthy-history/job ceiling
 and changes no execution, native or startup deadline. This is not a proven hard
 wall for filesystem calls or JSON parsing. Normal SQLite read-only WAL handling
 is retained and may create/change sidecars; no checkpoint or immutable fallback
-is used. Identity input is bounded to8192 bytes and rejects linked/reparse paths.
+is used. Identity input is bounded to 8192 bytes and rejects linked/reparse paths.
 
-This command is a new image capability. A lifecycle caller must explicitly hold
-when an old image lacks it; it must not assume e8 images support it or replace
-missing output with zero. Stop/re-enable remains an unimplemented, separate
-lifecycle candidate; this command enables no worker and closes no platform gate.
+A lifecycle caller must explicitly hold when the installed image lacks this
+inspection capability; missing output is not zero. This command reads state only.
+Use the distribution's lifecycle controls to stop or re-enable a worker.
 
 ### Offline first-worker state inspection
 

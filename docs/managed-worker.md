@@ -83,10 +83,13 @@ journal. It stores public runtime/attempt bindings and `waiting`, `bind_in_fligh
 or `bound` state. It stores no control token, signed permission or host secret.
 An invocation or uncertain send cannot be reconstructed as permission to retry.
 
-## Explicit healthy sequencing candidate
+<a id="explicit-healthy-sequencing-candidate"></a>
 
-The operator selects v2 with `worker enable --max-attempts N` in the Distribution.
-Omitting the option preserves the matching v1 path. The fixed v2 image requires
+## Explicit finite sequencing
+
+To select v2, pass `--protocol finite-v2 --max-attempts N` to the distribution's
+`worker enable` command. Select `--protocol legacy-v1` for v1; the default is
+`persistent-v3`, described below. The fixed v2 image requires
 owner-ready/2, admission/2 and exact sequence-bearing native acknowledgements.
 Existing signed authorization contracts and job terminal receipts retain their
 formats. The original admission expiry and 150-second reporting runway stay fixed.
@@ -109,8 +112,8 @@ ACK marker; startup rereads the complete retained proof before treating it close
 Failed, cancelled or uncertain work ends the incarnation. Recovery requires
 explicit observation/reconciliation and fresh admission where needed; it never
 retries that attempt or refunds its charges. Reaching the batch or finite idle
-limit also exits. Always-running supervision and automatic restarts are not
-implemented or silently enabled by this candidate.
+limit also exits. This finite mode provides neither persistent availability nor
+automatic restarts; persistent v3 is selected separately as described below.
 
 ## Persistent v3
 

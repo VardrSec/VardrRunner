@@ -22,5 +22,4 @@ artifacts. Host STOP reporting trusts the host; a false exit report can release
 accounting prematurely. Host reporting secrets remain outside the worker.
 
 See [support limits](limitations.md) for suspend/resume, connectivity and native
-platform boundaries. These instructions are not a security or release acceptance
-claim.
+platform boundaries.

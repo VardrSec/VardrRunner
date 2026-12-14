@@ -2,8 +2,9 @@
 
 Finite Recon runs a bounded DNS-to-HTTPS journey in a standalone workspace.
 It does not enable background work. Full and Mapless use the same Runner,
-journal, signed permission and export. Use compatible distribution pins;
-source availability does not establish installed platform support.
+journal, signed permission and export. Use compatible distribution pins and the
+distribution's [platform guide](https://github.com/VardrSec/VardrSec/blob/main/docs/platforms.md)
+for tested hosts and installation requirements.
 
 Use a workspace and private issuer created with the existing `workspace create`
 and `workspace authority-init` commands. Prepare a reviewed `recon.json` containing:
@@ -69,4 +70,4 @@ then obtain a separate Gate authorization. Recon never approves a Gate case or
 creates further execution authority.
 
 The existing whole-plan consumption, cancellation, deadline and held-failure
-rules apply across both stages. See the decision.
+rules apply across both stages. See [support limits](limitations.md).
