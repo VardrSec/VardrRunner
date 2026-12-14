@@ -26,11 +26,13 @@ pipx install vardrrunner
 pip install vardrrunner
 ```
 
-For source-built Full or Mapless, use the distribution's
+For source-built Full or Mapless on Windows 11 with Docker Desktop or Ubuntu
+24.04 amd64, use the distribution's
 [installation guide](https://github.com/VardrSec/VardrSec/blob/main/docs/installation.md)
 and [Mapless walkthrough](https://github.com/VardrSec/VardrSec/blob/main/docs/mapless.md).
-Native operation retains the platform and network limitations in the component
-and distribution guides.
+Both paths run Runner in a Linux container, including on a Windows host. See the
+distribution's [tested platforms](https://github.com/VardrSec/VardrSec/blob/main/docs/platforms.md)
+and the component's [native execution and storage limits](docs/limitations.md).
 
 ## Manual connected workflow
 

@@ -1,6 +1,9 @@
 # Container packaging
 
-The VardrSec Compose distribution uses a Linux Runner container. Native
+The VardrSec Compose distribution uses a Linux Runner container, including on
+Windows 11 with Docker Desktop. See its
+[platform guide](https://github.com/VardrSec/VardrSec/blob/main/docs/platforms.md)
+for tested Full/Mapless hosts and requirements. Native
 installation remains supported, especially for host VPNs, OS keychains and tools
 requiring host networking. This source build is not a published distribution image.
 
@@ -13,13 +16,13 @@ trust or standalone issuer custody.
 The default command prints help and exits. The image runs as UID/GID 10001 and
 contains the Runner CLI only: no Gate or scanning binaries, browser, wordlists or
 templates are bundled. Missing tools remain visible in doctor; this image alone
-does not satisfy full installation acceptance. An optional `toolkit` target adds Gate, libpcap (for naabu) and checksum-verified managed
+does not provide the Full or Mapless toolkit. An optional `toolkit` target adds Gate, libpcap (for naabu) and checksum-verified managed
 tools. Nmap is deliberately not installed. Python/Debian Trixie and the Gate Go build image use reviewed base digests.
 The shared base applies targeted apt/libapt and zlib security upgrades from the
 existing Trixie repositories and refuses package versions below the reviewed
 security floors. Python dependency ranges and apt packages still resolve during
-builds, so this is a development build; immutable published releases and reproducibility remain
-separate work. Native Runner's Python support and state paths are unchanged.
+builds, so rebuilds may resolve different packages even from the same source revision.
+Native Runner's Python support and state paths are unchanged.
 
 Persist `/home/runner/.vardrmap` in a named volume; it contains configuration,
 identity, journal, evidence, managed tools and data. Never remove it during normal
@@ -97,8 +100,8 @@ the executable and fails closed on tampering; status reports `verified source
 build`. The helper is restricted to the root image-build directory and is removed
 from the final image.
 Nuclei is excluded from the toolkit; its optional installation is described below.
-Other tool vulnerabilities, release provenance and
-broader mode acceptance remain open. No release image is published.
+Bundled tools retain their own security and mode limitations. These instructions
+build the toolkit locally from source.
 
 The toolkit places XDG configuration in `.vardrmap` and cache in
 `.vardrmap/tool-cache`, inside the persistent user-owned state volume. Its legacy
@@ -121,8 +124,7 @@ Nuclei is no longer bundled in new toolkit images, including their use by Full
 and Mapless. Runner's Nuclei commands, jobs, parsers and native pinned installer
 remain available. Existing native binaries, templates, credentials and state are
 not deleted. Missing Nuclei is reported by doctor; select another available tool
-or install Nuclei before choosing a Nuclei job. This packaging change does not
-clear the other Community publication gates.
+or install Nuclei before choosing a Nuclei job.
 
 For a native installation, explicitly run `vardrrunner tools install nuclei`.
 The existing installer checks the pinned archive hash and verifies managed binaries
@@ -138,15 +140,14 @@ on the host, then add a read-only file mount to the existing Runner invocation:
 
 The source must be an executable file, not a directory or Windows binary.
 Full/Mapless's distribution installer does not support additional mounts; do not
-edit its shipped Compose files or bypass its model checks. Until a separately
-reviewed distribution opt-in exists, use the supported native Runner installation
+edit its shipped Compose files or bypass its model checks. Use the native Runner installation
 for optional Nuclei work (connected to Map where applicable). The mount above is
-for component-level container use only, not a qualified Full/Mapless extension.
+for component-level container use only; Full/Mapless installers do not support it.
 Do not make `/opt/vardrtools` writable or replace the managed-tool directory. Runner uses its
 existing PATH fallback only when there is no managed Nuclei receipt; doctor
 honestly reports that supplied binary as an unverified PATH copy. A failed managed
 receipt remains an error and never falls back. The operator owns the binary's
-provenance, notices and updates. Optional container Nuclei is not qualified by the
+provenance, notices and updates. Optional container Nuclei is not covered by the
 default toolkit checks; no scan runs merely by mounting it.
 
 ## Explicit MCP review sessions

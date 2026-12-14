@@ -83,10 +83,13 @@ journal. It stores public runtime/attempt bindings and `waiting`, `bind_in_fligh
 or `bound` state. It stores no control token, signed permission or host secret.
 An invocation or uncertain send cannot be reconstructed as permission to retry.
 
-## Explicit healthy sequencing candidate
+<a id="explicit-healthy-sequencing-candidate"></a>
 
-The operator selects v2 with `worker enable --max-attempts N` in the Distribution.
-Omitting the option preserves the matching v1 path. The fixed v2 image requires
+## Explicit finite sequencing
+
+To select v2, pass `--protocol finite-v2 --max-attempts N` to the distribution's
+`worker enable` command. Select `--protocol legacy-v1` for v1; the default is
+`persistent-v3`, described below. The fixed v2 image requires
 owner-ready/2, admission/2 and exact sequence-bearing native acknowledgements.
 Existing signed authorization contracts and job terminal receipts retain their
 formats. The original admission expiry and 150-second reporting runway stay fixed.
@@ -109,8 +112,8 @@ ACK marker; startup rereads the complete retained proof before treating it close
 Failed, cancelled or uncertain work ends the incarnation. Recovery requires
 explicit observation/reconciliation and fresh admission where needed; it never
 retries that attempt or refunds its charges. Reaching the batch or finite idle
-limit also exits. Always-running supervision and automatic restarts are not
-implemented or silently enabled by this candidate.
+limit also exits. This finite mode provides neither persistent availability nor
+automatic restarts; persistent v3 is selected separately as described below.
 
 ## Persistent v3
 
@@ -168,8 +171,8 @@ with the shared strict JSON decoder, and preserves those original bytes. A new
 exclusive private copy adds the already approved unresolved case hash. Publication
 never overwrites an existing destination: Windows uses no-replace rename; POSIX
 uses an atomic hard link from the completed temporary file. Unsupported publication
-or missing/malformed output retains the ordinary stop/held path. This adds no
-filesystem or ancestor-replacement acceptance claim.
+or missing/malformed output retains the ordinary stop/held path. This publication
+does not guarantee protection against concurrent replacement of ancestor paths.
 
 Only this confirmed-stop lane may publish the retained copy as an existing
 **failed** result/completion. The native stop cause remains in the local journal;
@@ -209,8 +212,8 @@ also retire local metadata with `observed_failed_completion`. The original
 intended outcome, finish-send and consumption flags, artifact and receipt hashes
 stay unchanged. This records the server's failed terminal state; it creates no
 native termination proof or successful completion. An absent, conflicting or
-different-artifact receipt remains held. Protocol tests do not establish coupled
-Docker Desktop or native Linux physical acceptance.
+different-artifact receipt remains held. The distribution must separately verify
+that the selected container stopped.
 
 Before claim HTTP, the worker links its runtime ID/hash, enrollment, original
 Runner/job/origin and fingerprints in the same SQLite transaction as the claim-send
