@@ -354,12 +354,6 @@ def _execute_one(
             "controlled process-tree ownership is unavailable in this Runner",
         )
         return
-    if controlled and tool_type == "ffuf":
-        fail(
-            errors.FailureCategory.UNSUPPORTED_JOB,
-            "ffuf's in-process HTTP preflight has no active cancellation boundary; controlled mode unsupported",
-        )
-        return
     # Capability check before claiming — never claim work this runner can't do.
     if not runner.tool_available(handler.tool):
         fail(errors.FailureCategory.TOOL_MISSING, f"'{handler.tool}' not found on PATH")
@@ -395,7 +389,9 @@ def _execute_one(
     except targets_module.TargetValidationError as e:
         fail(errors.FailureCategory.TARGET_VALIDATION, str(e))
         return
-    if dashboard_target is not None and targets != [dashboard_target]:
+    if dashboard_target is not None and sorted(targets) != sorted(
+        dashboard_target if isinstance(dashboard_target, list) else [dashboard_target]
+    ):
         fail(errors.FailureCategory.TARGET_VALIDATION, "Dashboard authorized target changed")
         return
     if len(targets) > limits.max_targets:
@@ -1016,7 +1012,7 @@ def execute_pending_jobs(
 
 
 def _read_request(client: api.VardrMapClient, path: str, requested_at: str, job_id: str,
-                  *, dashboard_target: str | None = None) -> dict:
+                  *, dashboard_target: str | list[str] | None = None) -> dict:
     response = client.ordinary_request(path, requested_at)
     job = response.get("job") if isinstance(response, dict) else None
     if not isinstance(job, dict) or response.get("request_id") != ordinary_recovery.request_id(
@@ -1024,8 +1020,8 @@ def _read_request(client: api.VardrMapClient, path: str, requested_at: str, job_
     ):
         raise errors.RunnerError("The selected request is unavailable. Refresh Jobs and reopen it.")
     if dashboard_target is not None and (
-        response.get("dashboard_authority") != "dashboard-httpx/1"
-        or response.get("dashboard_target") != dashboard_target
+        response.get("dashboard_authority") != "dashboard-tools/2"
+        or response.get("dashboard_targets" if isinstance(dashboard_target, list) else "dashboard_target") != dashboard_target
     ):
         raise errors.RunnerError("Dashboard authorization changed or unavailable")
     if not job.get("engagement_id") and job.get("program_id"):
@@ -1059,12 +1055,16 @@ def run_request(job_id: str, engagement_id: str, binding: str, requested_at: str
         dashboard_target = None
         if delegated:
             response = client.ordinary_request(path, requested_at)
-            if (not isinstance(response, dict) or response.get("dashboard_authority") != "dashboard-httpx/1"
-                    or not isinstance(response.get("dashboard_target"), str)
+            if (not isinstance(response, dict) or response.get("dashboard_authority") != "dashboard-tools/2"
                     or not execution_control.available()):
                 raise ValueError("Server dashboard authority and controlled runtime required")
-            dashboard_target = response["dashboard_target"]
-            if not re.fullmatch(r"(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}", dashboard_target):
+            dashboard_target = response.get("dashboard_targets", response.get("dashboard_target"))
+            selected = dashboard_target if isinstance(dashboard_target, list) else [dashboard_target]
+            if (not selected or len(selected) > 500 or any(
+                not isinstance(value, str) or len(value) > 2048 or not value
+                or any(ord(char) < 33 or ord(char) == 127 for char in value)
+                for value in selected
+            )):
                 raise ValueError("Invalid dashboard target")
         job = _read_request(client, path, requested_at, job_id, dashboard_target=dashboard_target)
         if (
@@ -1073,8 +1073,9 @@ def run_request(job_id: str, engagement_id: str, binding: str, requested_at: str
             or job.get("program_id") != engagement_id
             or job.get("status") != "pending"
             or job.get("authorization_contract_required")
-            or (delegated and (job.get("tool_type") != "httpx" or job.get("target_source") != "scope"
-                              or job.get("config") or job.get("depends_on")))
+            or (delegated and (job.get("tool_type") not in handlers.REGISTRY
+                               or job.get("target_source") not in {"scope", "recon"} or job.get("depends_on")
+                               or not isinstance(job.get("config"), dict)))
         ):
             raise ValueError("The selected job is no longer available")
         limits = resources.load_limits()
@@ -1086,7 +1087,7 @@ def run_request(job_id: str, engagement_id: str, binding: str, requested_at: str
             job,
             delegated,
             limits=limits,
-            controlled=job.get("tool_type") != "ffuf",
+            controlled=delegated or job.get("tool_type") != "ffuf",
             ordinary_request=(path, requested_at, binding),
             dashboard_target=dashboard_target,
         )

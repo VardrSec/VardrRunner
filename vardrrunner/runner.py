@@ -712,6 +712,22 @@ def probe_reachable(url: str, timeout: float = 10.0) -> str | None:
     ``_unverified_tls``. Cost: one GET per target, identified by its User-Agent. It does
     not close the window between the probe and the fuzz, only the common case.
     """
+    # A controlled job must be able to stop the preflight as well as ffuf itself.
+    # Keep the HTTP request in a child owned by the same process-tree controller.
+    control = execution_control.current()
+    if control is not None:
+        import math
+        import sys
+
+        code = execution_control.run(
+            [sys.executable, "-m", "vardrrunner.reachability_probe", url, str(timeout)],
+            math.ceil(timeout) + 1, None, control,
+        )
+        return None if code == 0 else "reachability preflight failed"
+    return _probe_reachable_local(url, timeout)
+
+
+def _probe_reachable_local(url: str, timeout: float) -> str | None:
     request = urllib.request.Request(
         url, method="GET", headers={"User-Agent": "VardrRunner-reachability-probe"}
     )
