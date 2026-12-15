@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import typer
-from rich.console import Console
 
 from vardrrunner import config, execution_control, identity, launch_guard, resources, runner
 from vardrrunner.authorization.codec import decoded, digest, encoded, require, verify
@@ -24,9 +23,10 @@ from vardrrunner.authorization.runtime import execute_gate
 from vardrrunner.errors import FailureCategory
 from vardrrunner.handlers import VardrGateHandler
 from vardrrunner.journal import Journal, Phase, RunRecord, utc_now
+from vardrrunner.terminal import operator_console
 from vardrrunner.workspaces import Workspaces, validate_id
 
-console = Console()
+console = operator_console()
 
 
 def run(

@@ -1,11 +1,11 @@
 from pathlib import Path
 
 import typer
-from rich.console import Console
 
 from vardrrunner import api, config, redaction
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 # Tools whose output the backend's file-import endpoint can ingest directly.
 # subfinder/dnsx convert to httpx-format JSONL before uploading (not raw files).

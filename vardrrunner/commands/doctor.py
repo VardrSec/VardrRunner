@@ -21,7 +21,6 @@ from enum import Enum
 
 import requests
 import typer
-from rich.console import Console
 
 from vardrrunner import (
     __version__,
@@ -38,8 +37,9 @@ from vardrrunner import (
 )
 from vardrrunner.commands import tools as tools_cmd
 from vardrrunner.journal import Journal, JournalError
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 # Free-disk thresholds for the runs directory.
 _DISK_WARN_BYTES = 1 * 1024**3  # 1 GiB → warn
@@ -480,7 +480,7 @@ def _print_text(checks: list[Check], failed: list[Check], warned: list[Check]) -
     fancy = _symbols_supported()
     glyph = _GLYPH if fancy else _ASCII_GLYPH
     arrow, dash = ("→", "—") if fancy else ("->", "-")
-    console.print("\n[bold]VardrRunner Doctor[/bold]")
+    console.print("\n[bold cyan]VardrRunner Doctor[/bold cyan]")
     for c in checks:
         name = redaction.redact_rich_text(c.name)
         detail = redaction.redact_rich_text(c.detail)

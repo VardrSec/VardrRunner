@@ -4,13 +4,13 @@ import json
 from dataclasses import asdict
 
 import typer
-from rich.console import Console
 
 from vardrrunner import config
 from vardrrunner.journal import Journal, JournalError
+from vardrrunner.terminal import operator_console
 from vardrrunner.workspaces import WorkspaceError, Workspaces, validate_id, validate_name
 
-console = Console()
+console = operator_console()
 
 
 def create(name: str) -> None:

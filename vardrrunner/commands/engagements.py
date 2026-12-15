@@ -1,10 +1,10 @@
 import typer
-from rich.console import Console
 from rich.table import Table
 
 from vardrrunner import api, config, redaction
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 
 def list_engagements():

@@ -6,12 +6,12 @@ availability without crashing on missing config or network errors.
 """
 
 import requests
-from rich.console import Console
 from rich.table import Table
 
 from vardrrunner import __version__, api, config, redaction, runner, toolchain, updates
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 _OK = "[green]  OK  [/green]"
 _FAIL = "[red]  FAIL[/red]"

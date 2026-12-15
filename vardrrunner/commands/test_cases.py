@@ -6,11 +6,11 @@ from typing import Any
 
 import requests
 import typer
-from rich.console import Console
 
 from vardrrunner import api, config, redaction
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 
 

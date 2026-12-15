@@ -22,7 +22,6 @@ from pathlib import Path
 
 import typer
 from rich import box
-from rich.console import Console
 from rich.live import Live
 from rich.spinner import Spinner
 from rich.table import Table
@@ -31,8 +30,9 @@ from rich.text import Text
 from vardrrunner import api, config, configs, handlers, pipelines, redaction, resources, runner
 from vardrrunner import targets as targets_module
 from vardrrunner.commands.run import MAX_TARGETS_DEFAULT, _make_run_dir, validate_max_targets
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 
 # ---------------------------------------------------------------------------

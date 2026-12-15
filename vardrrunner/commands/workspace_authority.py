@@ -13,7 +13,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import typer
-from rich.console import Console
 
 from vardrrunner import config, credential_grants, identity, manifests, resources, runner
 from vardrrunner.authorization.codec import TrustAnchor, b64, digest, encoded, fields, require
@@ -22,9 +21,10 @@ from vardrrunner.authorization.documents import read_anchors, read_document
 from vardrrunner.authorization.ledger import AuthorizationLedger
 from vardrrunner.authorization.plan import compile_gate_plan, origin
 from vardrrunner.journal import Journal
+from vardrrunner.terminal import operator_console
 from vardrrunner.workspaces import Workspaces, validate_id
 
-console = Console()
+console = operator_console()
 DOCUMENTS = ("approval", "contract", "plan", "case", "execution", "trust")
 
 

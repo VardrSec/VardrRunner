@@ -20,13 +20,14 @@ from typing import Any
 from urllib.parse import urlparse
 
 import typer
-from rich.console import Console, Group
+from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 
 from vardrrunner import __version__, config, handlers, pipelines, redaction, runner, updates
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 WEBSITE = "https://www.vardrsec.com"
 PROMPT = "vardrrunner"
@@ -189,7 +190,7 @@ def _vardrmap_line() -> str:
 
 def _info() -> Text:
     lines = Text()
-    lines.append(f"VardrRunner {__version__}\n", style="bold")
+    lines.append(f"VardrRunner {__version__}\n", style="bold cyan")
     lines.append(f"A product of VardrSec · {WEBSITE}\n")
     author = _author()
     if author:
@@ -221,7 +222,7 @@ def banner(choose: Callable[[Sequence[Any]], Any] = random.choice) -> Group:
     quote_text = Text(f'"{quote.text}"', style="italic")
     quote_text.append(f"\n  {quote.credit()}", style="dim")
     footer = Text()
-    footer.append("Tip: ", style="bold")
+    footer.append("Tip: ", style="bold yellow")
     footer.append(choose(TIPS))
     footer.append("\nType `help` for commands, `exit` to leave.", style="dim")
     return Group(Text(), top, Text(), quote_text, Text(), footer, Text())
@@ -328,7 +329,7 @@ class Session:
         table.add_row("banner", "Show the banner again")
         table.add_row("exit, quit", "Leave the console (Ctrl+D also works)")
         console.print()
-        console.print("[bold]Console commands[/bold]")
+        console.print("[bold cyan]Console commands[/bold cyan]")
         console.print(table)
         help_command = copy(self.command)
         help_command.commands = {
