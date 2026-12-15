@@ -155,6 +155,7 @@ class VardrMapClient:
         backoff_factor: float = 0.5,
     ):
         self.base = api_url.rstrip("/")
+        self._dashboard_delegation = api_key.startswith("vmap_dashboard_")
         self._job_upload_tokens: dict[str, str] = {}
         self.session = requests.Session()
         self.session.headers.update(
@@ -361,6 +362,8 @@ class VardrMapClient:
 
     def scope(self, engagement_id: str) -> dict:
         """Returns {"in": [...], "out": [...]} scope lists."""
+        if self._dashboard_delegation:
+            return self.get(f"/engagements/{engagement_id}/scope")
         return self.engagement(engagement_id).get("scope", {"in": [], "out": []})
 
     # Backend rejects limit values above this with 422.
@@ -380,7 +383,12 @@ class VardrMapClient:
             params: dict = {"limit": fetch, "offset": offset}
             if status_code is not None:
                 params["status_code"] = status_code
-            page = self.get(f"/engagements/{engagement_id}/recon", params=params).get("recon", [])
+            path = (
+                f"/runner/engagements/{engagement_id}/recon"
+                if self._dashboard_delegation
+                else f"/engagements/{engagement_id}/recon"
+            )
+            page = self.get(path, params=params).get("recon", [])
             results.extend(page)
             if len(page) < fetch:
                 break
