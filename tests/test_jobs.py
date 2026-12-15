@@ -676,8 +676,14 @@ def test_dashboard_request_requires_server_authority_and_controlled_runtime(monk
     binding = "a" * 64
     stamp = "2026-12-10T14:00:00+00:00"
     url = "https://vardrsec.localhost:8443/backend"
-    job = {"id": job_id, "program_id": engagement, "status": "pending",
-           "tool_type": "httpx", "target_source": "scope", "config": {}}
+    job = {
+        "id": job_id,
+        "program_id": engagement,
+        "status": "pending",
+        "tool_type": "httpx",
+        "target_source": "scope",
+        "config": {},
+    }
     reply = {"job": job, "request_id": ordinary_recovery.request_id(job_id)}
     if valid:
         reply.update(dashboard_authority="dashboard-tools/2", dashboard_target="example.test")
@@ -685,10 +691,15 @@ def test_dashboard_request_requires_server_authority_and_controlled_runtime(monk
     client.ordinary_request.return_value = reply
     monkeypatch.setattr(jobs_cmd, "_request_has_terminal", lambda: False)
     monkeypatch.setattr(jobs_cmd.execution_control, "available", lambda: True)
-    monkeypatch.setattr(jobs_cmd.config, "require_auth", lambda: (url, "vmap_dashboard_" + "a" * 43))
+    monkeypatch.setattr(
+        jobs_cmd.config, "require_auth", lambda: (url, "vmap_dashboard_" + "a" * 43)
+    )
     monkeypatch.setattr(jobs_cmd.api, "VardrMapClient", lambda *args, **kwargs: client)
-    monkeypatch.setattr(egress_context, "require",
-                        lambda: egress_context.Binding(0, job_id, jobs_cmd.config.url_origin(url)))
+    monkeypatch.setattr(
+        egress_context,
+        "require",
+        lambda: egress_context.Binding(0, job_id, jobs_cmd.config.url_origin(url)),
+    )
     execute = MagicMock()
     monkeypatch.setattr(jobs_cmd, "_execute_one", execute)
     if valid:
@@ -702,18 +713,25 @@ def test_dashboard_request_requires_server_authority_and_controlled_runtime(monk
         execute.assert_not_called()
 
 
-@pytest.mark.parametrize("tool,target,options", [
-    ("nuclei", "example.test", {"severity": "low"}),
-    ("subfinder", "example.test", {}),
-    ("dnsx", "example.test", {}),
-    ("naabu", "example.test", {}),
-    ("katana", "https://example.test/", {"depth": 1}),
-    ("gau", "example.test", {}),
-    ("ffuf", "https://example.test", {"wordlist": "common"}),
-    ("dalfox", "https://example.test/?id=1", {}),
-    ("vardrgate_api_test", "https://example.test/api", {"test_case": {"request": {"url": "https://example.test/api"}}}),
-    ("nuclei", ["https://a.example.test/", "https://b.example.test/"], {}),
-])
+@pytest.mark.parametrize(
+    "tool,target,options",
+    [
+        ("nuclei", "example.test", {"severity": "low"}),
+        ("subfinder", "example.test", {}),
+        ("dnsx", "example.test", {}),
+        ("naabu", "example.test", {}),
+        ("katana", "https://example.test/", {"depth": 1}),
+        ("gau", "example.test", {}),
+        ("ffuf", "https://example.test", {"wordlist": "common"}),
+        ("dalfox", "https://example.test/?id=1", {}),
+        (
+            "vardrgate_api_test",
+            "https://example.test/api",
+            {"test_case": {"request": {"url": "https://example.test/api"}}},
+        ),
+        ("nuclei", ["https://a.example.test/", "https://b.example.test/"], {}),
+    ],
+)
 def test_dashboard_request_accepts_selected_tool_profiles(monkeypatch, tool, target, options):
     from vardrrunner import egress_context, ordinary_recovery
 
@@ -722,20 +740,34 @@ def test_dashboard_request_accepts_selected_tool_profiles(monkeypatch, tool, tar
     binding = "a" * 64
     stamp = "2026-12-10T14:00:00+00:00"
     url = "https://vardrsec.localhost:8443/backend"
-    job = {"id": job_id, "program_id": engagement, "status": "pending",
-           "tool_type": tool, "target_source": "scope", "config": options}
-    reply = {"job": job, "request_id": ordinary_recovery.request_id(job_id),
-             "dashboard_authority": "dashboard-tools/2",
-             "dashboard_targets" if isinstance(target, list) else "dashboard_target": target}
+    job = {
+        "id": job_id,
+        "program_id": engagement,
+        "status": "pending",
+        "tool_type": tool,
+        "target_source": "scope",
+        "config": options,
+    }
+    reply = {
+        "job": job,
+        "request_id": ordinary_recovery.request_id(job_id),
+        "dashboard_authority": "dashboard-tools/2",
+        "dashboard_targets" if isinstance(target, list) else "dashboard_target": target,
+    }
     if isinstance(target, list):
         job["target_source"] = "recon"
     client = MagicMock()
     client.ordinary_request.return_value = reply
     monkeypatch.setattr(jobs_cmd.execution_control, "available", lambda: True)
-    monkeypatch.setattr(jobs_cmd.config, "require_auth", lambda: (url, "vmap_dashboard_" + "a" * 43))
+    monkeypatch.setattr(
+        jobs_cmd.config, "require_auth", lambda: (url, "vmap_dashboard_" + "a" * 43)
+    )
     monkeypatch.setattr(jobs_cmd.api, "VardrMapClient", lambda *args, **kwargs: client)
-    monkeypatch.setattr(egress_context, "require",
-                        lambda: egress_context.Binding(0, job_id, jobs_cmd.config.url_origin(url)))
+    monkeypatch.setattr(
+        egress_context,
+        "require",
+        lambda: egress_context.Binding(0, job_id, jobs_cmd.config.url_origin(url)),
+    )
     execute = MagicMock()
     monkeypatch.setattr(jobs_cmd, "_execute_one", execute)
     jobs_cmd.run_request(job_id, engagement, binding, stamp)
@@ -768,18 +800,21 @@ def test_delegated_scope_uses_scoped_endpoint(monkeypatch):
     assert observed == ["/engagements/selected/scope"]
 
 
-@pytest.mark.parametrize("handler,scope,options,expected", [
-    ("HttpxHandler", "example.test", {}, "example.test"),
-    ("NucleiHandler", "example.test", {}, "example.test"),
-    ("NmapHandler", "example.test", {}, "example.test"),
-    ("DnsxHandler", "example.test", {}, "example.test"),
-    ("NaabuHandler", "example.test", {}, "example.test"),
-    ("KatanaHandler", "https://example.test/", {}, "https://example.test/"),
-    ("DalfoxHandler", "https://example.test/?id=1", {}, "https://example.test/?id=1"),
-    ("SubfinderHandler", "*.example.test", {}, "example.test"),
-    ("GauHandler", "*.example.test", {}, "example.test"),
-    ("FfufHandler", "https://example.test", {"wordlist": "common"}, "https://example.test"),
-])
+@pytest.mark.parametrize(
+    "handler,scope,options,expected",
+    [
+        ("HttpxHandler", "example.test", {}, "example.test"),
+        ("NucleiHandler", "example.test", {}, "example.test"),
+        ("NmapHandler", "example.test", {}, "example.test"),
+        ("DnsxHandler", "example.test", {}, "example.test"),
+        ("NaabuHandler", "example.test", {}, "example.test"),
+        ("KatanaHandler", "https://example.test/", {}, "https://example.test/"),
+        ("DalfoxHandler", "https://example.test/?id=1", {}, "https://example.test/?id=1"),
+        ("SubfinderHandler", "*.example.test", {}, "example.test"),
+        ("GauHandler", "*.example.test", {}, "example.test"),
+        ("FfufHandler", "https://example.test", {"wordlist": "common"}, "https://example.test"),
+    ],
+)
 def test_dashboard_scope_target_matches_handler_resolution(handler, scope, options, expected):
     from vardrrunner import handlers
 

@@ -721,7 +721,9 @@ def probe_reachable(url: str, timeout: float = 10.0) -> str | None:
 
         code = execution_control.run(
             [sys.executable, "-m", "vardrrunner.reachability_probe", url, str(timeout)],
-            math.ceil(timeout) + 1, None, control,
+            math.ceil(timeout) + 1,
+            None,
+            control,
         )
         return None if code == 0 else "reachability preflight failed"
     return _probe_reachable_local(url, timeout)

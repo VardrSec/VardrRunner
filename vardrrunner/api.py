@@ -383,8 +383,11 @@ class VardrMapClient:
             params: dict = {"limit": fetch, "offset": offset}
             if status_code is not None:
                 params["status_code"] = status_code
-            path = (f"/runner/engagements/{engagement_id}/recon" if self._dashboard_delegation
-                    else f"/engagements/{engagement_id}/recon")
+            path = (
+                f"/runner/engagements/{engagement_id}/recon"
+                if self._dashboard_delegation
+                else f"/engagements/{engagement_id}/recon"
+            )
             page = self.get(path, params=params).get("recon", [])
             results.extend(page)
             if len(page) < fetch:
