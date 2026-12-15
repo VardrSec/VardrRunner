@@ -665,3 +665,38 @@ def test_exact_request_prompt_has_no_write_side_effects(
     heartbeat.assert_not_called()
     assert client.ordinary_request.call_count == (2 if changed else 1)
     client.ordinary_request.assert_called_with(path, requested_at)
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_dashboard_request_requires_server_authority_and_controlled_runtime(monkeypatch, valid):
+    from vardrrunner import egress_context, ordinary_recovery
+
+    job_id = "8fac65d9-94dc-4f85-87ef-02bb820edffa"
+    engagement = "a392c784-fdce-426a-b76a-3aad2ed5e5e4"
+    binding = "a" * 64
+    stamp = "2026-12-10T14:00:00+00:00"
+    url = "https://vardrsec.localhost:8443/backend"
+    job = {"id": job_id, "program_id": engagement, "status": "pending",
+           "tool_type": "httpx", "target_source": "scope", "config": {}}
+    reply = {"job": job, "request_id": ordinary_recovery.request_id(job_id)}
+    if valid:
+        reply.update(dashboard_authority="dashboard-httpx/1", dashboard_target="example.test")
+    client = MagicMock()
+    client.ordinary_request.return_value = reply
+    monkeypatch.setattr(jobs_cmd, "_request_has_terminal", lambda: False)
+    monkeypatch.setattr(jobs_cmd.execution_control, "available", lambda: True)
+    monkeypatch.setattr(jobs_cmd.config, "require_auth", lambda: (url, "vmap_dashboard_" + "a" * 43))
+    monkeypatch.setattr(jobs_cmd.api, "VardrMapClient", lambda *args, **kwargs: client)
+    monkeypatch.setattr(egress_context, "require",
+                        lambda: egress_context.Binding(0, job_id, jobs_cmd.config.url_origin(url)))
+    execute = MagicMock()
+    monkeypatch.setattr(jobs_cmd, "_execute_one", execute)
+    if valid:
+        jobs_cmd.run_request(job_id, engagement, binding, stamp)
+        assert execute.call_args.args[3] is True
+        assert execute.call_args.kwargs["controlled"] is True
+        assert execute.call_args.kwargs["dashboard_target"] == "example.test"
+    else:
+        with pytest.raises(typer.Exit):
+            jobs_cmd.run_request(job_id, engagement, binding, stamp)
+        execute.assert_not_called()

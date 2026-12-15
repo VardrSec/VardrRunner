@@ -451,6 +451,7 @@ RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -static -fstack-protector-strong \
     -D_FORTIFY_SOURCE=2 -o /vardr-worker-owner /src/worker_owner.c
 
 FROM base AS toolkit
+LABEL io.vardrsec.dashboard-run-authority="dashboard-httpx/1"
 # Existing optional authorization/MCP extras stay in the explicitly selected toolkit.
 USER root
 COPY container/requirements-toolkit.txt /tmp/runner-locks/

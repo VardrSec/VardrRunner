@@ -223,6 +223,7 @@ def _execute_one(
     duration_budget: int | None = None,
     recovery_context: ordinary_recovery.Context | None = None,
     ordinary_request: tuple[str, str, str] | None = None,
+    dashboard_target: str | None = None,
 ) -> None:
     """Run a single job through the uniform lifecycle, delegating specifics to its handler."""
     binding = egress_context.require()
@@ -394,6 +395,9 @@ def _execute_one(
     except targets_module.TargetValidationError as e:
         fail(errors.FailureCategory.TARGET_VALIDATION, str(e))
         return
+    if dashboard_target is not None and targets != [dashboard_target]:
+        fail(errors.FailureCategory.TARGET_VALIDATION, "Dashboard authorized target changed")
+        return
     if len(targets) > limits.max_targets:
         fail(
             errors.FailureCategory.TARGET_LIMIT,
@@ -452,7 +456,7 @@ def _execute_one(
 
         if ordinary_request is not None:
             path, requested_at, _ = ordinary_request
-            if _read_request(client, path, requested_at, job_id) != job:
+            if _read_request(client, path, requested_at, job_id, dashboard_target=dashboard_target) != job:
                 raise errors.RunnerError(
                     "The selected request changed. Refresh Jobs and reopen it."
                 )
@@ -1011,13 +1015,19 @@ def execute_pending_jobs(
     return len(jobs_list)
 
 
-def _read_request(client: api.VardrMapClient, path: str, requested_at: str, job_id: str) -> dict:
+def _read_request(client: api.VardrMapClient, path: str, requested_at: str, job_id: str,
+                  *, dashboard_target: str | None = None) -> dict:
     response = client.ordinary_request(path, requested_at)
     job = response.get("job") if isinstance(response, dict) else None
     if not isinstance(job, dict) or response.get("request_id") != ordinary_recovery.request_id(
         job_id
     ):
         raise errors.RunnerError("The selected request is unavailable. Refresh Jobs and reopen it.")
+    if dashboard_target is not None and (
+        response.get("dashboard_authority") != "dashboard-httpx/1"
+        or response.get("dashboard_target") != dashboard_target
+    ):
+        raise errors.RunnerError("Dashboard authorization changed or unavailable")
     if not job.get("engagement_id") and job.get("program_id"):
         job = {**job, "engagement_id": job["program_id"]}
     return job
@@ -1028,30 +1038,43 @@ def _request_has_terminal() -> bool:
 
 
 def run_request(job_id: str, engagement_id: str, binding: str, requested_at: str) -> None:
-    """Preview the exact request and require the ordinary interactive confirmation."""
+    """Require terminal consent, or a server-verified exact dashboard authority."""
     try:
         guard = egress_context.require()
+        url, key = config.require_auth()
+        delegated = bool(re.fullmatch(r"vmap_dashboard_[A-Za-z0-9_-]{43}", key))
         if (
             str(UUID(job_id)) != job_id
             or str(UUID(engagement_id)) != engagement_id
             or not re.fullmatch(r"[0-9a-f]{64}", binding)
             or len(requested_at) > 32
             or guard.job_id not in (None, job_id)
-            or not _request_has_terminal()
+            or (not delegated and not _request_has_terminal())
         ):
             raise ValueError("Invalid local request")
-        url, key = config.require_auth()
         if config.url_origin(url) != guard.origin:
             raise ValueError("The request is bound to another installation endpoint")
         path = f"/engagements/{engagement_id}/jobs/{job_id}/ordinary-launch/{binding}"
         client = api.VardrMapClient(url, key, retries=0)
-        job = _read_request(client, path, requested_at, job_id)
+        dashboard_target = None
+        if delegated:
+            response = client.ordinary_request(path, requested_at)
+            if (not isinstance(response, dict) or response.get("dashboard_authority") != "dashboard-httpx/1"
+                    or not isinstance(response.get("dashboard_target"), str)
+                    or not execution_control.available()):
+                raise ValueError("Server dashboard authority and controlled runtime required")
+            dashboard_target = response["dashboard_target"]
+            if not re.fullmatch(r"(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}", dashboard_target):
+                raise ValueError("Invalid dashboard target")
+        job = _read_request(client, path, requested_at, job_id, dashboard_target=dashboard_target)
         if (
             job.get("id") != job_id
             or job.get("engagement_id") != engagement_id
             or job.get("program_id") != engagement_id
             or job.get("status") != "pending"
             or job.get("authorization_contract_required")
+            or (delegated and (job.get("tool_type") != "httpx" or job.get("target_source") != "scope"
+                              or job.get("config") or job.get("depends_on")))
         ):
             raise ValueError("The selected job is no longer available")
         limits = resources.load_limits()
@@ -1061,10 +1084,11 @@ def run_request(job_id: str, engagement_id: str, binding: str, requested_at: str
             client,
             console,
             job,
-            False,
+            delegated,
             limits=limits,
             controlled=job.get("tool_type") != "ffuf",
             ordinary_request=(path, requested_at, binding),
+            dashboard_target=dashboard_target,
         )
     except (
         errors.RunnerError,
