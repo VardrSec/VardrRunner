@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import typer
-from rich.console import Console
 
 from vardrrunner import identity, redaction
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 
 def show() -> None:

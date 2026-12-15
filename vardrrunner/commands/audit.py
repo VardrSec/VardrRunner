@@ -16,14 +16,14 @@ from pathlib import Path
 from typing import Any
 
 import typer
-from rich.console import Console
 from rich.table import Table
 
 from vardrrunner import config, manifests, ordinary_recovery, redaction, resources
 from vardrrunner.journal import TERMINAL_PHASES, Journal, JournalError, RunRecord
+from vardrrunner.terminal import operator_console
 from vardrrunner.windows_export import WindowsExport, WindowsExportError
 
-console = Console()
+console = operator_console()
 
 EXPORT_ARTIFACT_LIMIT = 8 * 1024**2
 EXPORT_METADATA_LIMIT = 1024**2

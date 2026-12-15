@@ -49,8 +49,9 @@ from vardrrunner.commands.heartbeat import send_heartbeat
 from vardrrunner.commands.run import _confirm, _make_run_dir
 from vardrrunner.journal import Journal, JournalError, Phase, RunRecord, utc_now
 from vardrrunner.recovery import reconcile
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 _AUDIT_CONFIG_FIELDS = frozenset(
     {"limit", "status_code", "severity", "templates", "timeout", "top_ports", "timing"}

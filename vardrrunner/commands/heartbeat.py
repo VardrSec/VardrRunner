@@ -8,11 +8,10 @@ import logging
 import platform
 import socket
 
-from rich.console import Console
-
 from vardrrunner import __version__, api, compatibility, config, identity, redaction, runner
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 
 def send_heartbeat(quiet: bool = False) -> compatibility.CompatibilityReport | None:

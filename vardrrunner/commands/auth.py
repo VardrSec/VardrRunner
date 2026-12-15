@@ -1,12 +1,12 @@
 import os
 
 import typer
-from rich.console import Console
 from rich.table import Table
 
 from vardrrunner import api, config, credentials, keychain, redaction
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 
 def login(

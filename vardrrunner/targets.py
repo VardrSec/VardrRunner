@@ -11,11 +11,11 @@ from typing import NoReturn
 from urllib.parse import urlsplit
 
 import typer
-from rich.console import Console
 
 from vardrrunner import api, redaction, target_safety
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 # Wildcard prefixes we refuse to scan directly (enumerate with subfinder first).
 _WILDCARD_PREFIXES = ("*.", "*")

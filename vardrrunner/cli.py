@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any, cast
 
 import typer
-from rich.console import Console
 
 from vardrrunner import __version__, configs, shell, updates
 from vardrrunner import runner as process_runner
@@ -28,6 +27,7 @@ from vardrrunner.commands import updates as updates_cmd
 from vardrrunner.commands import worker_audit as worker_audit_cmd
 from vardrrunner.commands import worker_reconcile as worker_reconcile_cmd
 from vardrrunner.commands import workspace as workspace_cmd
+from vardrrunner.terminal import operator_console
 
 # Characters the CLI's output uses that legacy code pages (Windows cp1252 when
 # output is piped or redirected) cannot encode.
@@ -58,7 +58,7 @@ def _harden_output_streams() -> None:
 
 _harden_output_streams()
 
-console = Console()
+console = operator_console()
 
 # Shared across every command that resolves targets, so the cap is described
 # identically in `run --help` and `pipeline run --help`.

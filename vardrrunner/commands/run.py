@@ -17,10 +17,10 @@ import tempfile
 from pathlib import Path
 
 import typer
-from rich.console import Console
 
 from vardrrunner import api, config, configs, handlers, redaction, resources, runner, targets
 from vardrrunner.journal import Journal, JournalError, journal_path_present
+from vardrrunner.terminal import operator_console
 
 _PRUNE_AFTER_DAYS = 7
 
@@ -88,7 +88,7 @@ def _prune_run_dirs() -> None:
 # Re-exported so existing call sites and tests can patch them here.
 from vardrrunner.targets import _is_wildcard, _resolve_targets  # noqa: E402, F401
 
-console = Console()
+console = operator_console()
 
 # Default cap on target count; 0 disables the check.
 MAX_TARGETS_DEFAULT = 500

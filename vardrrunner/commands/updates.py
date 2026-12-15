@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 
 import typer
-from rich.console import Console
 
 from vardrrunner import redaction, updates
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 
 def _fresh_status() -> updates.UpdateStatus:

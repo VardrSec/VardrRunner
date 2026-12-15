@@ -9,12 +9,12 @@ itself is never printed.
 from __future__ import annotations
 
 import typer
-from rich.console import Console
 from rich.table import Table
 
 from vardrrunner import config, credential_grants, credentials
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 _SOURCE_NOTES = {
     "environment": "VARDRMAP_API_KEY — nothing written to disk by the runner",

@@ -7,12 +7,12 @@ import os
 from pathlib import Path
 
 import typer
-from rich.console import Console
 from rich.table import Table
 
 from vardrrunner import config, redaction, runner, toolchain
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 _SOURCE_STYLE = {
     "managed": "[green]managed[/green]",

@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import typer
-from rich.console import Console
 
 from vardrrunner import config, identity, redaction
 from vardrrunner.commands import auth, doctor
 from vardrrunner.commands import identity as identity_command
 from vardrrunner.commands import tools as tools_command
 from vardrrunner.journal import Journal
+from vardrrunner.terminal import operator_console
 
-console = Console()
+console = operator_console()
 
 
 def _fail(message: str, exc: Exception | None = None) -> None:
