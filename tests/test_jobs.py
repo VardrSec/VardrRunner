@@ -778,6 +778,7 @@ def test_dashboard_request_accepts_selected_tool_profiles(monkeypatch, tool, tar
 
 def test_dashboard_recon_executes_only_map_selected_targets(monkeypatch):
     from rich.console import Console
+
     from vardrrunner import egress_context
 
     selected = ["https://allowed.example.test/"]
@@ -794,6 +795,7 @@ def test_dashboard_recon_executes_only_map_selected_targets(monkeypatch):
     )
     monkeypatch.setattr(jobs_cmd.handlers, "REGISTRY", {"nuclei": handler})
     monkeypatch.setattr(jobs_cmd.runner, "tool_available", lambda tool: True)
+
     class SelectedTargets(Exception):
         pass
 
