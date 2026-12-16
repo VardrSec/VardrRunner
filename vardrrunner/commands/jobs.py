@@ -384,7 +384,9 @@ def _execute_one(
         # second general recon lookup could include newly discovered exclusions
         # or rows imported while the previous pipeline stage was running.
         if dashboard_target is not None and target_src == "recon":
-            resolved_targets = dashboard_target if isinstance(dashboard_target, list) else [dashboard_target]
+            resolved_targets = (
+                dashboard_target if isinstance(dashboard_target, list) else [dashboard_target]
+            )
         else:
             resolved_targets = handler.resolve_targets(client, engagement_id, target_src, tool_cfg)
     except Exception as e:  # resolution failure must not crash the loop
