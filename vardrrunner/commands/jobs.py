@@ -223,7 +223,7 @@ def _execute_one(
     duration_budget: int | None = None,
     recovery_context: ordinary_recovery.Context | None = None,
     ordinary_request: tuple[str, str, str] | None = None,
-    dashboard_target: str | None = None,
+    dashboard_target: str | list[str] | None = None,
 ) -> None:
     """Run a single job through the uniform lifecycle, delegating specifics to its handler."""
     binding = egress_context.require()
@@ -380,7 +380,15 @@ def _execute_one(
         return
 
     try:
-        resolved_targets = handler.resolve_targets(client, engagement_id, target_src, tool_cfg)
+        # Map has already resolved and scoped this delegated recon stage. A
+        # second general recon lookup could include newly discovered exclusions
+        # or rows imported while the previous pipeline stage was running.
+        if dashboard_target is not None and target_src == "recon":
+            resolved_targets = (
+                dashboard_target if isinstance(dashboard_target, list) else [dashboard_target]
+            )
+        else:
+            resolved_targets = handler.resolve_targets(client, engagement_id, target_src, tool_cfg)
     except Exception as e:  # resolution failure must not crash the loop
         fail(errors.FailureCategory.TARGET_RESOLUTION, f"failed to resolve targets: {e}")
         return
@@ -1101,7 +1109,6 @@ def run_request(job_id: str, engagement_id: str, binding: str, requested_at: str
                 and (
                     job.get("tool_type") not in handlers.REGISTRY
                     or job.get("target_source") not in {"scope", "recon"}
-                    or job.get("depends_on")
                     or not isinstance(job.get("config"), dict)
                 )
             )
