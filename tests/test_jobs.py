@@ -756,6 +756,7 @@ def test_dashboard_request_accepts_selected_tool_profiles(monkeypatch, tool, tar
     }
     if isinstance(target, list):
         job["target_source"] = "recon"
+        job["depends_on"] = "7ecfe37f-7709-44c4-8bfa-d7f46b09b474"
     client = MagicMock()
     client.ordinary_request.return_value = reply
     monkeypatch.setattr(jobs_cmd.execution_control, "available", lambda: True)
@@ -773,6 +774,51 @@ def test_dashboard_request_accepts_selected_tool_profiles(monkeypatch, tool, tar
     jobs_cmd.run_request(job_id, engagement, binding, stamp)
     assert execute.call_args.kwargs["controlled"] is True
     assert execute.call_args.kwargs["dashboard_target"] == target
+
+
+def test_dashboard_recon_executes_only_map_selected_targets(monkeypatch):
+    from rich.console import Console
+    from vardrrunner import egress_context
+
+    selected = ["https://allowed.example.test/"]
+    client = MagicMock()
+    client.base = "https://vardrsec.localhost:8443/backend"
+    handler = MagicMock()
+    handler.tool = "nuclei"
+    handler.parse_config.return_value = jobs_cmd.configs.NucleiConfig.from_dict({})
+    handler.resolve_targets.side_effect = AssertionError("broad recon lookup")
+    monkeypatch.setattr(
+        jobs_cmd.egress_context,
+        "require",
+        lambda: egress_context.Binding(0, None, "https://vardrsec.localhost:8443"),
+    )
+    monkeypatch.setattr(jobs_cmd.handlers, "REGISTRY", {"nuclei": handler})
+    monkeypatch.setattr(jobs_cmd.runner, "tool_available", lambda tool: True)
+    class SelectedTargets(Exception):
+        pass
+
+    def capture_targets(targets, *_):
+        raise SelectedTargets(targets)
+
+    monkeypatch.setattr(jobs_cmd, "_confirm", capture_targets)
+
+    with pytest.raises(SelectedTargets) as exc:
+        jobs_cmd._execute_one(
+            client,
+            Console(),
+            {
+                "id": "job-1",
+                "engagement_id": "engagement-1",
+                "tool_type": "nuclei",
+                "target_source": "recon",
+                "config": {},
+            },
+            True,
+            dashboard_target=selected,
+        )
+    assert exc.value.args[0] == selected
+    handler.resolve_targets.assert_not_called()
+    client.recon_targets.assert_not_called()
 
 
 def test_controlled_ffuf_preflight_runs_inside_owned_child(monkeypatch):
