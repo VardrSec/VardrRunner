@@ -49,6 +49,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Require authorized source access for private Gate checkout
+        id: gate-access
+        if: github.event.repository.private
+        env:
+          CAN_READ_PRIVATE_GATE: >-
+            ${{ github.repository == 'VardrSec/VardrRunner' &&
+                github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]' &&
+                (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+                secrets.VARDR_COMPONENTS_READ_TOKEN != '' }}
+        run: |
+          if [[ "$CAN_READ_PRIVATE_GATE" != true ]]; then
+            echo '::error::Private Gate checkout requires a trusted VardrRunner run and the repository Actions secret VARDR_COMPONENTS_READ_TOKEN.'
+            exit 1
+          fi
+          echo 'authenticated=true' >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
@@ -108,6 +123,7 @@ jobs:
           # NM-1 review companion; distribution pins remain unchanged.
           ref: e99714b8567d1bc415c8feeeef4c7454e13aa905
           path: .gate-source
+          token: ${{ steps.gate-access.outputs.authenticated == 'true' && secrets.VARDR_COMPONENTS_READ_TOKEN || github.token }}
           persist-credentials: false
       - name: Build tool-enabled image and verify immutable tools
         env:

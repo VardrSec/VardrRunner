@@ -122,6 +122,42 @@ instructions; a startup setting is not per-job consent.
 These legacy settings do not replace the stronger restrictions in a controlled
 execution contract. See the CLI reference for the exact command-specific behavior.
 
+## Local pre-merge checks
+
+Install Git and Python 3.12. From the repository root, create a virtual
+environment and install the existing development dependencies. On Windows
+PowerShell, run:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe scripts/premerge.py
+```
+
+On Ubuntu with Python 3.12 and its `venv` module installed, run:
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -e '.[dev]'
+.venv/bin/python scripts/premerge.py
+```
+
+Reuse the environment for later runs. The script runs change-selection tests,
+Ruff, mypy, Bandit, and fixture tests for configuration, readiness, redaction,
+release inventory, and the Windows export protocol. Mypy checks the Linux
+platform on both hosts to match hosted CI and cover POSIX-only code. The script
+exits on the first failure. The full test suite and coverage threshold, the
+remaining Python and OS matrix, the dependency audit, and container checks run
+separately in CI.
+
+If you run **Container smoke** from the private VardrSec/VardrRunner repository,
+add a repository Actions secret named `VARDR_COMPONENTS_READ_TOKEN`. Use a
+fine-grained GitHub token with access only to VardrSec/VardrGate and read-only
+Contents permission. GitHub uses it to check out the pinned Gate commit. The
+secret is available to that checkout only on trusted runs from the private
+Runner repository. Fork and Dependabot runs cannot use it. Public workflows
+continue to use the built-in workflow token.
+
 ## Documentation
 
 [CLI](docs/cli.md) · [Container use](docs/container.md) ·
